@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Boids · Flocking Simulation</title>
+<style>
+  :root {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #eaf3ef;
+    --mint: #83efb2;
+    --muted: #a8b9b2;
+    --line: #728e823d;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; overflow: hidden; background: #000; }
+  canvas { position: fixed; inset: 0; display: block; touch-action: none; cursor: crosshair; }
+  .heading {
+    position: fixed;
+    top: max(24px, env(safe-area-inset-top));
+    left: max(28px, env(safe-area-inset-left));
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    text-shadow: 0 2px 10px #000, 0 1px 4px #000;
+  }
+  .mark {
+    position: relative;
+    width: 42px;
+    height: 42px;
+    border: 1px solid #66c69554;
+    border-radius: 13px;
+    background: #0c1d16de;
+  }
+  .mark::before, .mark::after {
+    content: "";
+    position: absolute;
+    width: 16px;
+    height: 15px;
+    clip-path: polygon(100% 0, 66% 100%, 48% 57%, 0 37%);
+    background: var(--mint);
+  }
+  .mark::before { top: 8px; left: 15px; }
+  .mark::after { top: 20px; left: 8px; width: 12px; height: 11px; opacity: .5; }
+  h1 { margin: 0; font-size: 27px; line-height: 1.08; letter-spacing: -.055em; font-weight: 660; }
+  .heading p { margin: 4px 0 0; font-size: 12px; color: #b8c9c0; }
+  .dock, .predator-control {
+    position: fixed;
+    background: linear-gradient(150deg, #1d2930e8, #10191de6);
+    border: 1px solid var(--line);
+    -webkit-backdrop-filter: blur(18px) saturate(125%);
+    backdrop-filter: blur(18px) saturate(125%);
+    box-shadow: 0 12px 38px #0008, inset 0 1px #ffffff09;
+  }
+  .dock {
+    width: min(340px, calc(100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: calc(100% - 24px - env(safe-area-inset-bottom));
+    overflow: auto;
+    left: max(28px, env(safe-area-inset-left));
+    bottom: max(26px, env(safe-area-inset-bottom));
+    padding: 18px 19px 16px;
+    border-radius: 19px;
+  }
+  .control + .control { margin-top: 11px; }
+  .label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  label { font-size: 13px; font-weight: 620; }
+  output {
+    font: 600 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    color: var(--mint);
+  }
+  input[type="range"] {
+    --fill: 0%;
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    background: transparent;
+    margin: 0;
+    width: 100%;
+    height: 34px;
+    touch-action: pan-y;
+    cursor: pointer;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 4px;
+    background: linear-gradient(to right, #65c694 var(--fill), #465954 var(--fill));
+  }
+  input[type="range"]::-moz-range-track {
+    height: 4px;
+    border-radius: 4px;
+    background: linear-gradient(to right, #65c694 var(--fill), #465954 var(--fill));
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    height: 16px;
+    width: 16px;
+    margin-top: -6px;
+    border: 2px solid #244135;
+    border-radius: 50%;
+    background: #a2f8c8;
+  }
+  input[type="range"]::-moz-range-thumb {
+    box-sizing: border-box;
+    height: 16px;
+    width: 16px;
+    border: 2px solid #244135;
+    border-radius: 50%;
+    background: #a2f8c8;
+  }
+  .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; }
+  .actions { display: flex; gap: 8px; margin-top: 15px; padding-top: 13px; border-top: 1px solid var(--line); }
+  button {
+    color: inherit;
+    background: #ffffff08;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    min-height: 40px;
+    padding: 0 12px;
+    cursor: pointer;
+  }
+  button:hover { background: #ffffff17; }
+  button:active { background: #ffffff24; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+  .scatter { color: var(--mint); background: #28493877; border-color: #6bcc924f; flex: 1; }
+  .predator-control {
+    bottom: max(26px, env(safe-area-inset-bottom));
+    right: max(28px, env(safe-area-inset-right));
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-radius: 14px;
+    padding: 6px 7px 6px 12px;
+  }
+  .predator-control p { color: var(--muted); font-size: 11px; margin: 0; }
+  .predator-control button { min-height: 36px; color: #ffd3ac; }
+  .predator-control button::before {
+    content: "";
+    display: inline-block;
+    margin-right: 7px;
+    border-left: 7px solid #ffac6e;
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+  }
+  @media (max-width: 660px) {
+    .heading { left: max(16px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top)); }
+    .dock { left: max(16px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); padding: 14px; }
+    .predator-control { top: max(14px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); bottom: auto; padding: 3px; }
+    .predator-control p { display: none; }
+    .predator-control button { min-height: 42px; }
+    .actions { margin-top: 11px; padding-top: 10px; }
+  }
+  @media (max-height: 450px) {
+    .heading { top: max(9px, env(safe-area-inset-top)); }
+    .dock { left: auto; top: auto; right: max(12px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); padding: 11px 13px; width: min(280px, calc(100% - 24px)); }
+    .predator-control { top: auto; right: auto; left: max(12px, env(safe-area-inset-left)); bottom: max(10px, env(safe-area-inset-bottom)); }
+    .predator-control p { display: none; }
+    .control + .control { margin-top: 5px; }
+    input[type="range"] { height: 29px; }
+    .actions { margin-top: 8px; padding-top: 8px; }
+  }
+  @media (max-height: 450px) and (max-width: 540px) {
+    .predator-control { bottom: auto; left: auto; top: max(9px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); }
+  }
+</style>
+</head>
+<body>
+<canvas id="field" aria-label="Green boids flock on a black field. Click or tap to place a predator.">
+  This simulation requires Canvas 2D.
+</canvas>
+<header class="heading">
+  <span class="mark" aria-hidden="true"></span>
+  <div><h1>Boids</h1><p>Flocking simulation</p></div>
+</header>
+<section class="dock" aria-label="Flock controls">
+  <div class="control">
+    <div class="label-row">
+      <label for="population">Population</label>
+      <output id="population-value" for="population"></output>
+    </div>
+    <input id="population" type="range" min="0" max="600" step="1" value="240">
+  </div>
+  <div class="control">
+    <div class="label-row">
+      <label for="tracking">Neighbor tracking</label>
+      <output id="tracking-value" for="tracking"></output>
+    </div>
+    <input id="tracking" type="range" min="0" max="100" step="1" value="50">
+    <div class="scale" aria-hidden="true"><span>Loose flock</span><span>Tight flock</span></div>
+  </div>
+  <div class="actions">
+    <button type="button" class="scatter" id="scatter">Scatter</button>
+    <button type="button" id="reset">Reset defaults</button>
+  </div>
+</section>
+<div class="predator-control">
+  <p id="pointer-hint">Click or tap the field to place it</p>
+  <button type="button" id="predator" aria-describedby="pointer-hint" aria-pressed="false">Predator</button>
+</div>
+<script>
+"use strict";
+
+const TAU = 2 * Math.PI;
+const DEG = Math.PI / 180;
+const MAX_SPEED = 10; // CSS pixels per second
+const MAX_TURN = 45 * DEG; // radians per second
+const SEPARATION_RADIUS = 10;
+const ALIGNMENT_COS = Math.cos(25 * DEG);
+const PREDATOR_HALF_FOV = 55 * DEG;
+const PREDATOR_COS = Math.cos(PREDATOR_HALF_FOV);
+const PREDATOR_SPEED = 16;
+const PREDATOR_TURN = 90 * DEG;
+const STEP = 1 / 60;
+const PALETTE = ["#2f996a", "#3aae73", "#50c783", "#65dd96", "#88efaa", "#b2f7c4"];
+
+class Vector2D {
+  constructor(x = 0, y = 0) { this.set(x, y); }
+  set(x, y) { this.x = x; this.y = y; return this; }
+  add(other) { return this.set(this.x + other.x, this.y + other.y); }
+  subtract(other) { return this.set(this.x - other.x, this.y - other.y); }
+  multiply(scalar) { return this.set(this.x * scalar, this.y * scalar); }
+  divide(scalar) { return scalar === 0 ? this : this.multiply(1 / scalar); }
+  magnitude() { return Math.hypot(this.x, this.y); }
+  normalize() { return this.divide(this.magnitude()); }
+  limit(max) {
+    const magnitude = this.magnitude();
+    return magnitude > max ? this.multiply(max / magnitude) : this;
+  }
+}
+
+const canvas = document.getElementById("field");
+const context = canvas.getContext("2d", { alpha: false });
+const population = document.getElementById("population");
+const tracking = document.getElementById("tracking");
+const predatorButton = document.getElementById("predator");
+const boids = [];
+const colorGroups = PALETTE.map(() => []);
+const separation = new Vector2D();
+const alignment = new Vector2D();
+const cohesion = new Vector2D();
+const steering = new Vector2D();
+const grid = { columns: 1, rows: 1, cells: [], nearby: [] };
+let width = 1, height = 1, baseSize = 1;
+let trackingStrength, alignmentRadius, cohesionRadius, predatorSight, predatorAvoidance;
+let predator = null;
+let stepTime = 0;
+let burstAge = Infinity;
+let lastFrame = null, accumulator = 0;
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const wrap = (value, span) => ((value % span) + span) % span;
+const shortest = (delta, span) => delta - span * Math.round(delta / span);
+const signedTurn = (from, to) => shortest(to - from, TAU);
+const jitter = (amount) => (Math.random() * 2 - 1) * amount;
+
+function updateTracking() {
+  const fraction = Number(tracking.value) / 100;
+  trackingStrength = fraction * 2;
+  const radiusScale = 0.5 + fraction;
+  alignmentRadius = width * 0.08 * radiusScale;
+  cohesionRadius = width * 0.10 * radiusScale;
+  const cellTarget = Math.max(SEPARATION_RADIUS, alignmentRadius, cohesionRadius);
+  grid.columns = Math.max(1, Math.floor(width / cellTarget));
+  grid.rows = Math.max(1, Math.floor(height / cellTarget));
+  grid.cells = Array.from({ length: grid.columns * grid.rows }, () => []);
+  grid.nearby = grid.cells.map((_, index) => {
+    const column = index % grid.columns;
+    const row = Math.floor(index / grid.columns);
+    const neighbors = new Set();
+    for (let y = -1; y <= 1; y++) {
+      for (let x = -1; x <= 1; x++) {
+        neighbors.add(grid.cells[wrap(row + y, grid.rows) * grid.columns + wrap(column + x, grid.columns)]);
+      }
+    }
+    return [...neighbors];
+  });
+}
+
+function resize() {
+  const oldWidth = width;
+  const oldHeight = height;
+  width = Math.max(1, window.innerWidth);
+  height = Math.max(1, window.innerHeight);
+  baseSize = width * 0.01;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(6500000 / (width * height)));
+  canvas.width = Math.max(1, Math.round(width * dpr));
+  canvas.height = Math.max(1, Math.round(height * dpr));
+  canvas.style.width = width + "px";
+  canvas.style.height = height + "px";
+  context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+  context.fillStyle = "#000";
+  context.fillRect(0, 0, width, height);
+  for (const boid of boids) {
+    boid.position.x = boid.position.x / oldWidth * width;
+    boid.position.y = boid.position.y / oldHeight * height;
+  }
+  if (predator) {
+    predator.position.x = predator.position.x / oldWidth * width;
+    predator.position.y = predator.position.y / oldHeight * height;
+  }
+  predatorSight = clamp(Math.min(width, height) * 0.34, 60, 240);
+  predatorAvoidance = Math.max(36, Math.min(width, height) * 0.15);
+  updateTracking();
+}
+
+function makeBoid(x = Math.random() * width, y = Math.random() * height, heading = Math.random() * TAU) {
+  const speed = 7.4 + Math.random() * 2.2;
+  return {
+    position: new Vector2D(wrap(x, width), wrap(y, height)),
+    velocity: new Vector2D(Math.cos(heading) * speed, Math.sin(heading) * speed),
+    heading, nextHeading: heading, speed, cruise: speed,
+    phase: Math.random() * TAU,
+    color: Math.floor(Math.random() * PALETTE.length),
+    cell: 0
+  };
+}
+
+function setPopulation(count, seedFlocks = false) {
+  if (count < boids.length) boids.length = count;
+  const groups = seedFlocks
+    ? Array.from({ length: 8 }, () => ({
+        x: width * (0.10 + 0.80 * Math.random()),
+        y: height * (0.10 + 0.76 * Math.random()),
+        heading: Math.random() * TAU
+      }))
+    : [];
+  while (boids.length < count) {
+    const group = seedFlocks ? groups[boids.length % groups.length] : null;
+    if (group && Math.random() < 0.8) {
+      const angle = Math.random() * TAU;
+      const radius = Math.min(width, height) * (0.025 + 0.115 * Math.random());
+      boids.push(makeBoid(group.x + Math.cos(angle) * radius, group.y + Math.sin(angle) * radius,
+        group.heading + jitter(0.72)));
+    } else {
+      boids.push(makeBoid());
+    }
+  }
+}
+
+function indexFlock() {
+  for (const cell of grid.cells) cell.length = 0;
+  for (const boid of boids) {
+    const column = Math.min(grid.columns - 1, Math.floor(boid.position.x * grid.columns / width));
+    const row = Math.min(grid.rows - 1, Math.floor(boid.position.y * grid.rows / height));
+    boid.cell = row * grid.columns + column;
+    grid.cells[boid.cell].push(boid);
+  }
+}
+
+function steerFlock(dt) {
+  const separationSquared = SEPARATION_RADIUS ** 2;
+  const alignmentSquared = alignmentRadius ** 2;
+  const cohesionSquared = cohesionRadius ** 2;
+  const halfWidth = width / 2, halfHeight = height / 2;
+  for (const boid of boids) {
+    const frontX = boid.velocity.x / boid.speed;
+    const frontY = boid.velocity.y / boid.speed;
+    separation.set(0, 0);
+    alignment.set(0, 0);
+    cohesion.set(0, 0);
+    let neighbors = 0;
+
+    for (const cell of grid.nearby[boid.cell]) {
+      for (const other of cell) {
+        if (other === boid) continue;
+        let dx = other.position.x - boid.position.x;
+        let dy = other.position.y - boid.position.y;
+        if (dx >= halfWidth) dx -= width;
+        else if (dx < -halfWidth) dx += width;
+        if (dy >= halfHeight) dy -= height;
+        else if (dy < -halfHeight) dy += height;
+        const distanceSquared = dx * dx + dy * dy;
+        if (distanceSquared < separationSquared) {
+          if (distanceSquared > 0) {
+            // Unit repulsion direction times 1 / distance².
+            const force = 1 / (Math.sqrt(distanceSquared) * Math.max(0.25, distanceSquared));
+            separation.x -= dx * force;
+            separation.y -= dy * force;
+          } else {
+            const angle = (boid.phase + other.phase) / 2;
+            const sign = boid.phase < other.phase ? -1 : 1;
+            separation.x += sign * Math.cos(angle) * 4;
+            separation.y += sign * Math.sin(angle) * 4;
+          }
+        }
+        if (trackingStrength === 0) continue;
+        if (distanceSquared <= alignmentSquared && distanceSquared > 0 &&
+            dx * frontX + dy * frontY >= ALIGNMENT_COS * Math.sqrt(distanceSquared)) {
+          alignment.x += other.velocity.x;
+          alignment.y += other.velocity.y;
+        }
+        if (distanceSquared <= cohesionSquared) {
+          // Offsets keep centers of mass local across both wrap seams.
+          cohesion.x += dx;
+          cohesion.y += dy;
+          neighbors++;
+        }
+      }
+    }
+
+    steering.set(frontX * 0.75, frontY * 0.75);
+    steering.add(separation.multiply(110));
+    if (alignment.x || alignment.y) {
+      const speedRatio = boid.speed / MAX_SPEED;
+      const error = Math.sin(stepTime * 2.1 + boid.phase) * speedRatio * 18 * DEG;
+      const alignedHeading = Math.atan2(alignment.y, alignment.x) + error;
+      const accuracy = 1 - 0.45 * speedRatio;
+      alignment.set(Math.cos(alignedHeading), Math.sin(alignedHeading));
+      steering.add(alignment.multiply(1.22 * trackingStrength * accuracy));
+    }
+    if (neighbors) {
+      const noise = 1 + 0.25 * Math.sin(stepTime * 1.27 + boid.phase)
+                      + 0.16 * Math.sin(stepTime * 2.33 - boid.phase * 2);
+      cohesion.divide(neighbors).divide(Math.max(1, cohesionRadius * 0.40)).limit(1);
+      steering.add(cohesion.multiply(1.12 * trackingStrength * noise));
+    }
+    if (predator) {
+      const dx = shortest(boid.position.x - predator.position.x, width);
+      const dy = shortest(boid.position.y - predator.position.y, height);
+      const distance = Math.hypot(dx, dy);
+      if (distance < predatorAvoidance) {
+        const urgency = 9 * (1 - distance / predatorAvoidance);
+        const away = distance > 0 ? Math.atan2(dy, dx) : boid.heading + Math.PI / 2;
+        steering.x += Math.cos(away) * urgency;
+        steering.y += Math.sin(away) * urgency;
+      }
+    }
+    const target = Math.atan2(steering.y, steering.x);
+    boid.nextHeading = wrap(boid.heading + clamp(signedTurn(boid.heading, target),
+      -MAX_TURN * dt, MAX_TURN * dt), TAU);
+  }
+}
+
+function nearestPrey(position, heading, requireVisibility) {
+  let best = predatorSight ** 2;
+  let target = null;
+  const fx = Math.cos(heading), fy = Math.sin(heading);
+  for (const boid of boids) {
+    const dx = shortest(boid.position.x - position.x, width);
+    const dy = shortest(boid.position.y - position.y, height);
+    const squared = dx * dx + dy * dy;
+    if (squared >= best) continue;
+    if (requireVisibility && dx * fx + dy * fy < PREDATOR_COS * Math.sqrt(squared)) continue;
+    target = boid;
+    best = squared;
+  }
+  return target;
+}
+
+function placePredator(x, y) {
+  const position = new Vector2D(wrap(x, width), wrap(y, height));
+  const nearest = nearestPrey(position, 0, false);
+  let heading = 0;
+  if (nearest) {
+    const offset = new Vector2D(nearest.position.x, nearest.position.y).subtract(position);
+    heading = Math.atan2(shortest(offset.y, height), shortest(offset.x, width));
+  }
+  predator = { position, heading, target: null, age: 0 };
+  predatorButton.setAttribute("aria-pressed", "true");
+}
+
+function movePredator(dt) {
+  if (!predator) return;
+  predator.age += dt;
+  const position = predator.position;
+  const target = nearestPrey(position, predator.heading, true);
+  predator.target = target;
+  let turn = 30 * DEG;
+  let speed = PREDATOR_SPEED * 0.45;
+  if (target) {
+    const dx = shortest(target.position.x - position.x, width);
+    const dy = shortest(target.position.y - position.y, height);
+    const distance = Math.hypot(dx, dy);
+    turn = distance > 0.01 ? signedTurn(predator.heading, Math.atan2(dy, dx)) / dt : 0;
+    speed = Math.min(PREDATOR_SPEED, distance / dt);
+  }
+  predator.heading = wrap(predator.heading + clamp(turn, -PREDATOR_TURN, PREDATOR_TURN) * dt, TAU);
+  position.x = wrap(position.x + Math.cos(predator.heading) * speed * dt, width);
+  position.y = wrap(position.y + Math.sin(predator.heading) * speed * dt, height);
+}
+
+function simulate(dt) {
+  stepTime += dt;
+  burstAge += dt;
+  indexFlock();
+  steerFlock(dt);
+  movePredator(dt);
+  // Every boid reads the same positions and velocities before any of them move.
+  for (const boid of boids) {
+    boid.heading = boid.nextHeading;
+    boid.speed = Math.min(MAX_SPEED, boid.cruise + (boid.speed - boid.cruise) * Math.exp(-1.5 * dt));
+    boid.velocity.set(Math.cos(boid.heading) * boid.speed, Math.sin(boid.heading) * boid.speed);
+    boid.position.add(steering.set(boid.velocity.x, boid.velocity.y).multiply(dt));
+    boid.position.x = wrap(boid.position.x, width);
+    boid.position.y = wrap(boid.position.y, height);
+  }
+}
+
+function scatter() {
+  for (const boid of boids) {
+    const dx = boid.position.x - width / 2;
+    const dy = boid.position.y - height / 2;
+    // The user-triggered impulse replaces velocity instantly. Flocking turns are rate-limited.
+    boid.heading = boid.nextHeading = dx || dy ? Math.atan2(dy, dx) : boid.phase;
+    boid.speed = MAX_SPEED;
+    boid.velocity.set(Math.cos(boid.heading) * MAX_SPEED, Math.sin(boid.heading) * MAX_SPEED);
+  }
+  burstAge = 0;
+}
+
+function traceTriangle(x, y, fx, fy, base) {
+  const nose = base * 0.83;
+  const tail = base * 0.53;
+  const halfBase = base / 2;
+  context.moveTo(x + fx * nose, y + fy * nose);
+  context.lineTo(x - fx * tail - fy * halfBase, y - fy * tail + fx * halfBase);
+  context.lineTo(x - fx * tail + fy * halfBase, y - fy * tail - fx * halfBase);
+  context.closePath();
+}
+
+function drawWrapped(x, y, radius, draw) {
+  const startX = x + radius > width ? -1 : 0;
+  const endX = x - radius < 0 ? 1 : 0;
+  const startY = y + radius > height ? -1 : 0;
+  const endY = y - radius < 0 ? 1 : 0;
+  for (let col = startX; col <= endX; col++) {
+    for (let row = startY; row <= endY; row++) draw(x + col * width, y + row * height);
+  }
+}
+
+function drawPredator() {
+  if (!predator) return;
+  const { position, heading, target, age } = predator;
+  const fx = Math.cos(heading), fy = Math.sin(heading);
+  const size = Math.max(10, baseSize * 1.2);
+  drawWrapped(position.x, position.y, predatorSight, (x, y) => {
+    context.beginPath();
+    context.moveTo(x, y);
+    context.arc(x, y, predatorSight, heading - PREDATOR_HALF_FOV, heading + PREDATOR_HALF_FOV);
+    context.closePath();
+    context.strokeStyle = "#ffaa6c31";
+    context.lineWidth = 1;
+    context.stroke();
+    if (target) {
+      const tx = x + shortest(target.position.x - position.x, width);
+      const ty = y + shortest(target.position.y - position.y, height);
+      context.beginPath();
+      context.arc(tx, ty, Math.max(6, baseSize * 0.85), 0, TAU);
+      context.strokeStyle = "#ffaa6c9a";
+      context.stroke();
+    }
+    if (age < 0.65) {
+      context.beginPath();
+      context.arc(x, y, size + age * 58, 0, TAU);
+      context.strokeStyle = 'rgba(255, 170, 108, ' + (0.6 * (1 - age / 0.65)) + ')';
+      context.stroke();
+    }
+    context.beginPath();
+    traceTriangle(x, y, fx, fy, size);
+    context.fillStyle = "#ffab75";
+    context.fill();
+  });
+}
+
+function render(dt) {
+  context.fillStyle = 'rgba(0, 0, 0, ' + (1 - Math.exp(-dt / 0.64)) + ')';
+  context.fillRect(0, 0, width, height);
+
+  for (const group of colorGroups) group.length = 0;
+  for (const boid of boids) colorGroups[boid.color].push(boid);
+  for (let i = 0; i < PALETTE.length; i++) {
+    context.beginPath();
+    for (const boid of colorGroups[i]) {
+      const x = boid.position.x, y = boid.position.y;
+      const fx = boid.velocity.x / boid.speed, fy = boid.velocity.y / boid.speed;
+      if (x >= baseSize && y >= baseSize && x <= width - baseSize && y <= height - baseSize) {
+        traceTriangle(x, y, fx, fy, baseSize);
+      } else {
+        drawWrapped(x, y, baseSize, (px, py) => traceTriangle(px, py, fx, fy, baseSize));
+      }
+    }
+    context.fillStyle = PALETTE[i];
+    context.fill();
+  }
+  if (burstAge < 0.72) {
+    context.beginPath();
+    context.arc(width / 2, height / 2, 4 + burstAge * Math.min(width, height) * 0.53, 0, TAU);
+    context.strokeStyle = 'rgba(131, 239, 178, ' + (0.55 * (1 - burstAge / 0.72)) + ')';
+    context.lineWidth = 1;
+    context.stroke();
+  }
+  drawPredator();
+}
+
+function frame(timestamp) {
+  const elapsed = lastFrame === null ? STEP : Math.min((timestamp - lastFrame) / 1000, 0.1);
+  lastFrame = timestamp;
+  accumulator += elapsed;
+  while (accumulator >= STEP) {
+    simulate(STEP);
+    accumulator -= STEP;
+  }
+  render(elapsed);
+  requestAnimationFrame(frame);
+}
+
+function updateSlider(input, suffix = "") {
+  const fraction = (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
+  input.style.setProperty("--fill", (fraction * 100) + "%");
+  document.getElementById(input.id + "-value").value = input.value + suffix;
+}
+
+function applyPopulation() {
+  setPopulation(Number(population.value));
+  updateSlider(population);
+}
+
+function applyTracking() {
+  updateTracking();
+  updateSlider(tracking, "%");
+}
+
+population.addEventListener("input", applyPopulation);
+tracking.addEventListener("input", applyTracking);
+document.getElementById("scatter").addEventListener("click", scatter);
+document.getElementById("reset").addEventListener("click", () => {
+  population.value = population.defaultValue;
+  tracking.value = tracking.defaultValue;
+  applyPopulation();
+  applyTracking();
+});
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.isPrimary && event.button === 0) placePredator(event.clientX, event.clientY);
+});
+predatorButton.addEventListener("click", () => {
+  if (predator) {
+    predator = null;
+    predatorButton.setAttribute("aria-pressed", "false");
+  } else {
+    placePredator(width / 2, height / 2);
+  }
+});
+window.addEventListener("resize", resize);
+document.addEventListener("visibilitychange", () => { lastFrame = null; accumulator = 0; });
+
+resize();
+setPopulation(Number(population.value), true);
+updateSlider(population);
+updateSlider(tracking, "%");
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,853 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Boids GPU</title>
+<style>
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  color: #edf7f1;
+  --mint: #8de9b5;
+  --muted: #aabdb5;
+  --line: #9bbcaa38;
+}
+* { box-sizing: border-box; }
+body { margin: 0; overflow: hidden; background: black; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+[hidden] { display: none !important; }
+.header, .dock, .meter {
+  position: fixed;
+  border: 1px solid var(--line);
+  background: linear-gradient(145deg, #19252ded, #0d171de0);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 12px 36px #0009;
+}
+.header { top: 20px; left: 20px; padding: 12px 16px; border-radius: 15px; pointer-events: none; }
+h1 { margin: 0; font-size: 23px; letter-spacing: -.06em; line-height: 1.15; }
+.header p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.meter {
+  top: 20px; right: 20px; padding: 10px 14px; border-radius: 14px;
+  font: 12px/1.55 ui-monospace, monospace; text-align: right; pointer-events: none;
+}
+.meter strong { color: var(--mint); }
+.dock {
+  left: 20px; bottom: 20px; width: min(360px, calc(100% - 40px));
+  padding: 15px; border-radius: 17px; max-height: calc(100dvh - 90px); overflow: auto;
+}
+label { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+output { color: var(--mint); font-family: ui-monospace, monospace; }
+input[type=range] { width: 100%; height: 27px; margin: 2px 0 4px; accent-color: var(--mint); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.row + .row, .tracking { margin-top: 10px; }
+button, select {
+  color: inherit; border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 10px; min-height: 34px; background: #ffffff0a;
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+select { background: #19252d; }
+button:hover { background: #ffffff1c; }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+button[aria-pressed=true] { color: #ffd1a7; border-color: #c3794f; }
+small { color: var(--muted); font-size: 11px; }
+.hint { display: block; margin-top: 10px; line-height: 1.4; }
+@media (max-width: 520px) {
+  .header { top: 10px; left: 10px; padding: 9px 12px; }
+  .meter { top: 10px; right: 10px; padding: 7px 9px; }
+  .dock { left: 10px; bottom: max(10px, env(safe-area-inset-bottom)); width: min(360px, calc(100% - 20px)); }
+}
+</style>
+</head>
+<body>
+<canvas id="gpu" aria-label="Flocking field. Click or tap to place a predator."></canvas>
+<canvas id="cpu" aria-label="Flocking field. Click or tap to place a predator." hidden></canvas>
+<header class="header"><h1>Boids GPU</h1><p>Flocking simulation</p></header>
+<section class="meter" aria-label="Performance">
+  <strong id="backend">Starting</strong>
+  <div id="performance">Measuring…</div>
+</section>
+<section class="dock" aria-label="Simulation controls">
+  <label for="population">Population <output id="count"></output></label>
+  <input id="population" type="range" min="200" max="150000" step="100" value="12000">
+  <div class="row" aria-label="Population presets">
+    <button type="button" data-count="10000">10k</button>
+    <button type="button" data-count="50000">50k</button>
+    <button type="button" data-count="100000">100k</button>
+    <select id="speed" aria-label="Simulation clock">
+      <option value="1">1× clock</option>
+      <option value="2">2× clock</option>
+      <option value="4" selected>4× clock</option>
+      <option value="8">8× clock</option>
+    </select>
+  </div>
+  <div class="tracking">
+    <label for="tracking">Neighbor tracking <output id="trackingValue"></output></label>
+    <input id="tracking" type="range" min="0" max="100" value="50">
+  </div>
+  <div class="row">
+    <button type="button" id="pause">Pause</button>
+    <button type="button" id="scatter">Scatter</button>
+    <button type="button" id="predator" aria-pressed="false">Predator</button>
+    <button type="button" id="reset">Reset</button>
+    <button type="button" id="download">Download HTML</button>
+  </div>
+  <small class="hint" id="hint">Click or tap the field to place or move the predator.</small>
+</section>
+<script>
+"use strict";
+
+const $ = id => document.getElementById(id);
+const gpuCanvas = $("gpu"), cpuCanvas = $("cpu");
+const population = $("population"), tracking = $("tracking"), clock = $("speed");
+const presets = [...document.querySelectorAll("[data-count]")];
+const MAX = 150000, DEFAULT = 12000, CPU_MAX = 600;
+const TAU = 2 * Math.PI;
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const wrap = x => x - Math.floor(x);
+const shortest = x => x - Math.floor(x + 0.5);
+const turn = x => x - TAU * Math.floor(x / TAU + 0.5);
+const clockNow = () => performance.now();
+const source = "<!doctype html>\n" + document.documentElement.outerHTML;
+
+let engine, paused = false, scatter = false, predatorOn = false;
+let predatorCommand = null, wantReset = false, rendered = 0, sampleStart = 0, lastFrame = null;
+
+function updateLabels() {
+  $("count").textContent = Number(population.value).toLocaleString();
+  $("trackingValue").textContent = tracking.value + "%";
+  $("pause").textContent = paused ? "Resume" : "Pause";
+  $("predator").setAttribute("aria-pressed", String(predatorOn));
+}
+
+function placePredator(x, y) {
+  predatorOn = true;
+  predatorCommand = [wrap(x), wrap(y), 0, 1];
+  updateLabels();
+}
+
+for (const canvas of [gpuCanvas, cpuCanvas]) {
+  canvas.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const box = canvas.getBoundingClientRect();
+    placePredator((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
+  });
+}
+for (const slider of [population, tracking]) slider.addEventListener("input", updateLabels);
+for (const button of presets) {
+  button.onclick = () => { population.value = button.dataset.count; updateLabels(); };
+}
+$("pause").onclick = () => { paused = !paused; lastFrame = null; updateLabels(); };
+$("scatter").onclick = () => { scatter = true; };
+$("predator").onclick = () => {
+  if (predatorOn) {
+    predatorOn = false;
+    predatorCommand = [0, 0, 0, 0];
+    updateLabels();
+  } else {
+    placePredator(0.5, 0.5);
+  }
+};
+$("reset").onclick = () => {
+  population.value = engine?.limited ? CPU_MAX : DEFAULT;
+  tracking.value = "50";
+  clock.value = "4";
+  paused = false;
+  scatter = false;
+  predatorOn = false;
+  predatorCommand = [0, 0, 0, 0];
+  lastFrame = null;
+  wantReset = true;
+  updateLabels();
+};
+$("download").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([source], { type: "text/html" }));
+  link.download = "Boids-GPU.html";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+};
+
+function randomBoids(count) {
+  const values = new Float32Array(count * 4);
+  for (let i = 0; i < values.length; i += 4) {
+    const angle = Math.random() * TAU, speed = 7.5 + 2.5 * Math.random();
+    values[i] = Math.random();
+    values[i + 1] = Math.random();
+    values[i + 2] = Math.cos(angle) * speed;
+    values[i + 3] = Math.sin(angle) * speed;
+  }
+  return values;
+}
+
+const parameters = `
+struct Params {
+  field: vec4f, // CSS width, height, simulation step, neighbor tracking
+  visual: vec4f, // triangle base, opacity, trail decay, simulation time
+  counts: vec4u, // population, coarse columns, coarse rows, command flags
+  fine: vec4u,   // fine columns and rows
+}
+@group(0) @binding(0) var<uniform> u: Params;
+`;
+
+const compute = parameters + `
+struct Moment {
+  n: atomic<i32>, x: atomic<i32>, y: atomic<i32>,
+  vx: atomic<i32>, vy: atomic<i32>,
+}
+@group(0) @binding(1) var<storage, read> agents: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> nextAgents: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> heads: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> links: array<u32>;
+@group(0) @binding(5) var<storage, read_write> moments: array<Moment>;
+@group(0) @binding(6) var<storage, read_write> hunter: vec4f;
+@group(0) @binding(7) var<storage, read_write> best: atomic<u32>;
+
+fn torus(d: vec2f) -> vec2f { return d - floor(d + 0.5); }
+fn angleDelta(d: f32) -> f32 { return d - 6.2831853 * floor(d / 6.2831853 + 0.5); }
+fn heading(a: f32) -> vec2f { return vec2f(cos(a), sin(a)); }
+fn cellAt(p: vec2f, size: vec2i) -> vec2i {
+  return min(size - vec2i(1), vec2i(p * vec2f(size)));
+}
+fn indexAt(c: vec2i, size: vec2i) -> u32 {
+  let xy = (c + size) % size;
+  return u32(xy.y * size.x + xy.x);
+}
+fn sight() -> f32 { return clamp(min(u.field.x, u.field.y) * 0.34, 60.0, 240.0); }
+
+@compute @workgroup_size(128)
+fn bin(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= u.counts.x) { return; }
+  let a = agents[i];
+  let fineSize = vec2i(u.fine.xy);
+  let f = indexAt(cellAt(a.xy, fineSize), fineSize);
+  links[i] = atomicExchange(&heads[f], i + 1u);
+
+  if (u.field.w > 0.0) {
+    let size = vec2i(u.counts.yz);
+    let c = indexAt(cellAt(a.xy, size), size);
+    atomicAdd(&moments[c].n, 1);
+    atomicAdd(&moments[c].x, i32(round(a.x * 4096.0)));
+    atomicAdd(&moments[c].y, i32(round(a.y * 4096.0)));
+    atomicAdd(&moments[c].vx, i32(round(a.z * 256.0)));
+    atomicAdd(&moments[c].vy, i32(round(a.w * 256.0)));
+  }
+
+  if (hunter.w > 0.5) {
+    let delta = torus(a.xy - hunter.xy) * u.field.xy;
+    let squared = dot(delta, delta);
+    let radius = sight();
+    let placed = (u.counts.w & 2u) != 0u;
+    if (squared <= radius * radius &&
+        (placed || dot(delta, heading(hunter.z)) >= 0.5735764 * sqrt(squared))) {
+      // High bits rank distance. Low bits break ties and recover the boid index.
+      let q = min(16383u, u32(squared * 16383.0 / (radius * radius)));
+      atomicMax(&best, ((16383u - q) << 18u) | (262143u - i));
+    }
+  }
+}
+
+@compute @workgroup_size(1)
+fn pursue() {
+  if (hunter.w <= 0.5) { return; }
+  let pick = atomicLoad(&best);
+  let dt = u.field.z;
+  var angle = hunter.z + 0.523599 * dt;
+  var speed = 7.2;
+  if (pick != 0u) {
+    let preyIndex = 262143u - (pick & 262143u);
+    let delta = torus(agents[preyIndex].xy - hunter.xy) * u.field.xy;
+    let distance = length(delta);
+    angle = hunter.z;
+    speed = min(16.0, distance / max(dt, 0.00001));
+    if (distance > 0.001) {
+      let aim = atan2(delta.y, delta.x);
+      let limit = 1.5707963 * dt;
+      angle += clamp(angleDelta(aim - angle), -limit, limit);
+      if ((u.counts.w & 2u) != 0u) { angle = aim; }
+    }
+  }
+  hunter = vec4f(fract(hunter.xy + heading(angle) * speed * dt / u.field.xy), angleDelta(angle), 1.0);
+}
+
+@compute @workgroup_size(128)
+fn advance(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= u.counts.x) { return; }
+  let a = agents[i];
+  let dt = u.field.z;
+  let extent = u.field.xy;
+  let speed = clamp(length(a.zw), 0.001, 10.0);
+  let forward = a.zw / speed;
+  var desired = forward * 0.75;
+  var velocity = a.zw;
+  if ((u.counts.w & 1u) != 0u) {
+    let outward = (a.xy - 0.5) * extent;
+    if (dot(outward, outward) > 0.001) { velocity = normalize(outward) * 10.0; }
+    nextAgents[i] = vec4f(fract(a.xy + velocity * dt / extent), velocity);
+    return;
+  }
+
+  // Fine grid cells are at least 10 CSS pixels wide in each normal viewport.
+  let fineSize = vec2i(u.fine.xy);
+  let here = cellAt(a.xy, fineSize);
+  let lo = -min(vec2i(1), (fineSize - vec2i(1)) / vec2i(2));
+  let hi = min(vec2i(1), fineSize / vec2i(2));
+  for (var y = lo.y; y <= hi.y; y += 1) {
+    for (var x = lo.x; x <= hi.x; x += 1) {
+      var cursor = atomicLoad(&heads[indexAt(here + vec2i(x, y), fineSize)]);
+      for (var seen = 0; cursor != 0u && seen < 32; seen += 1) {
+        let j = cursor - 1u;
+        cursor = links[j];
+        if (j == i) { continue; }
+        let delta = torus(agents[j].xy - a.xy) * extent;
+        let d2 = dot(delta, delta);
+        if (d2 > 0.000001 && d2 < 100.0) {
+          desired -= delta * (110.0 * inverseSqrt(d2) / max(0.25, d2));
+        }
+      }
+    }
+  }
+
+  let tracking = u.field.w;
+  if (tracking > 0.0) {
+    let dims = vec2i(u.counts.yz);
+    let center = cellAt(a.xy, dims);
+    let radius = extent.x * 0.10 * (0.5 + tracking);
+    let reach = vec2i(ceil(vec2f(radius) * vec2f(dims) / extent));
+    let start = -min(reach, (dims - vec2i(1)) / vec2i(2));
+    let finish = min(reach, dims / vec2i(2));
+    var offsets = vec2f(0.0);
+    var headings = vec2f(0.0);
+    var total = 0.0;
+    for (var y = start.y; y <= finish.y; y += 1) {
+      for (var x = start.x; x <= finish.x; x += 1) {
+        let c = indexAt(center + vec2i(x, y), dims);
+        var n = atomicLoad(&moments[c].n);
+        let own = x == 0 && y == 0;
+        if (own) { n -= 1; }
+        if (n <= 0) { continue; }
+        var posSum = vec2f(f32(atomicLoad(&moments[c].x)), f32(atomicLoad(&moments[c].y)));
+        if (own) { posSum -= round(a.xy * 4096.0); }
+        let delta = torus(posSum / (4096.0 * f32(n)) - a.xy) * extent;
+        let d2 = dot(delta, delta);
+        if (d2 <= radius * radius) {
+          offsets += delta * f32(n);
+          total += f32(n);
+        }
+        if (d2 > 0.000001 && d2 <= 0.64 * radius * radius &&
+            dot(delta, forward) >= 0.9063078 * sqrt(d2)) {
+          var sum = vec2f(f32(atomicLoad(&moments[c].vx)), f32(atomicLoad(&moments[c].vy)));
+          if (own) { sum -= round(a.zw * 256.0); }
+          headings += sum;
+        }
+      }
+    }
+    let phase = f32(i % 997u) * 2.399963;
+    let time = u.visual.w;
+    if (dot(headings, headings) > 0.001) {
+      let noise = sin(time * 2.1 + phase) * speed * 0.031416;
+      let angle = atan2(headings.y, headings.x) + noise;
+      desired += heading(angle) * (2.44 * tracking * (1.0 - 0.045 * speed));
+    }
+    if (total > 0.0) {
+      let steer = offsets / (total * max(1.0, radius * 0.40));
+      let noise = 1.0 + 0.25 * sin(time * 1.27 + phase);
+      desired += steer / max(1.0, length(steer)) * (2.24 * tracking * noise);
+    }
+  }
+
+  if (hunter.w > 0.5) {
+    let delta = torus(a.xy - hunter.xy) * extent;
+    let distance = length(delta);
+    let radius = max(36.0, min(extent.x, extent.y) * 0.15);
+    if (distance < radius) {
+      let away = select(vec2f(-forward.y, forward.x), delta / max(distance, 0.001), distance > 0.001);
+      desired += away * (9.0 * (1.0 - distance / radius));
+    }
+  }
+  if (dot(desired, desired) > 0.000001) {
+    let currentAngle = atan2(forward.y, forward.x);
+    let limit = 0.7853982 * dt;
+    let rotation = clamp(angleDelta(atan2(desired.y, desired.x) - currentAngle), -limit, limit);
+    velocity = heading(currentAngle + rotation) * speed;
+  }
+  nextAgents[i] = vec4f(fract(a.xy + velocity * dt / extent), velocity);
+}
+`;
+
+const draw = parameters + `
+@group(0) @binding(1) var<storage, read> agents: array<vec4f>;
+@group(0) @binding(2) var<storage, read> hunter: vec4f;
+struct Varying {
+  @builtin(position) position: vec4f,
+  @location(0) color: vec4f,
+}
+fn clip(p: vec2f) -> vec4f { return vec4f(p * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0); }
+
+@vertex
+fn triangle(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
+  let corners = array<vec2f, 3>(vec2f(0.85, 0.0), vec2f(-0.5, 0.5), vec2f(-0.5, -0.5));
+  var p: vec2f;
+  var direction: vec2f;
+  var size = u.visual.x;
+  var tint: vec4f;
+  if (i < u.counts.x) {
+    let a = agents[i];
+    p = a.xy;
+    direction = a.zw / max(length(a.zw), 0.001);
+    let g = f32(i % 13u) / 12.0;
+    tint = vec4f(0.10 + g * 0.34, 0.58 + g * 0.37, 0.36 + g * 0.31, u.visual.y);
+  } else {
+    p = hunter.xy;
+    direction = vec2f(cos(hunter.z), sin(hunter.z));
+    size = max(11.0, u.field.x * 0.012);
+    tint = vec4f(1.0, 0.65, 0.36, hunter.w);
+  }
+  let local = corners[v] * size;
+  let side = vec2f(-direction.y, direction.x);
+  return Varying(clip(p + (direction * local.x + side * local.y) / u.field.xy), tint);
+}
+
+@vertex
+fn cone(@builtin(vertex_index) v: u32) -> Varying {
+  let start = hunter.z - 0.959931;
+  let theta = start + clamp(f32(v) - 1.0, 0.0, 30.0) * (1.919862 / 30.0);
+  let radial = select(1.0, 0.0, v == 0u || v == 32u);
+  let range = clamp(min(u.field.x, u.field.y) * 0.34, 60.0, 240.0);
+  let p = hunter.xy + vec2f(cos(theta), sin(theta)) * range * radial / u.field.xy;
+  return Varying(clip(p), vec4f(1.0, 0.61, 0.32, 0.42 * hunter.w));
+}
+
+@fragment fn color(v: Varying) -> @location(0) vec4f { return v.color; }
+`;
+
+const fullScreen = parameters + `
+@group(0) @binding(1) var trail: texture_2d<f32>;
+@vertex
+fn screen(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let points = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(points[v], 0.0, 1.0);
+}
+@fragment
+fn fade(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let prior = textureLoad(trail, vec2i(p.xy), 0).rgb;
+  return vec4f(max(prior * u.visual.z - vec3f(0.002), vec3f(0.0)), 1.0);
+}
+@fragment
+fn present(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  return vec4f(textureLoad(trail, vec2i(p.xy), 0).rgb, 1.0);
+}
+`;
+
+async function makeGpu() {
+  if (!navigator.gpu) throw Error("WebGPU is unavailable in this browser context.");
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) throw Error("No WebGPU adapter is available.");
+  const timed = adapter.features.has("timestamp-query");
+  const device = await adapter.requestDevice({ requiredFeatures: timed ? ["timestamp-query"] : [] });
+  const context = gpuCanvas.getContext("webgpu");
+  if (!context) throw Error("The browser could not create a WebGPU canvas.");
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  const textureFormat = "rgba8unorm";
+  const B = GPUBufferUsage, S = GPUShaderStage, T = GPUTextureUsage;
+  const buffer = (size, usage) => device.createBuffer({ size, usage });
+  const uniforms = buffer(64, B.UNIFORM | B.COPY_DST);
+  const agentBuffers = [0, 1].map(() => buffer(MAX * 16, B.STORAGE | B.COPY_DST));
+  const GRID_LIMIT = 512;
+  const heads = buffer(GRID_LIMIT * GRID_LIMIT * 4, B.STORAGE | B.COPY_DST);
+  const links = buffer(MAX * 4, B.STORAGE);
+  const moments = buffer(24 * 48 * 20, B.STORAGE | B.COPY_DST);
+  const hunter = buffer(16, B.STORAGE | B.COPY_DST);
+  const best = buffer(4, B.STORAGE | B.COPY_DST);
+  const query = timed ? device.createQuerySet({ type: "timestamp", count: 2 }) : null;
+  const resolve = timed ? buffer(16, B.QUERY_RESOLVE | B.COPY_SRC) : null;
+  const readback = timed ? buffer(16, B.COPY_DST | B.MAP_READ) : null;
+
+  async function shader(label, code) {
+    const module = device.createShaderModule({ label, code });
+    const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === "error");
+    if (errors.length) throw Error(label + ": " + errors.map(m => m.lineNum + " " + m.message).join("; "));
+    return module;
+  }
+  const [computeModule, drawModule, screenModule] = await Promise.all([
+    shader("Flocking", compute), shader("Instanced triangles", draw), shader("Trails", fullScreen)
+  ]);
+
+  const binding = (slot, visibility, type) => ({ binding: slot, visibility, buffer: { type } });
+  const computeLayout = device.createBindGroupLayout({
+    entries: [
+      binding(0, S.COMPUTE, "uniform"), binding(1, S.COMPUTE, "read-only-storage"),
+      ...[2, 3, 4, 5, 6, 7].map(i => binding(i, S.COMPUTE, "storage"))
+    ]
+  });
+  const renderLayout = device.createBindGroupLayout({
+    entries: [
+      binding(0, S.VERTEX, "uniform"), binding(1, S.VERTEX, "read-only-storage"),
+      binding(2, S.VERTEX, "read-only-storage")
+    ]
+  });
+  const screenLayout = device.createBindGroupLayout({
+    entries: [
+      binding(0, S.FRAGMENT, "uniform"),
+      { binding: 1, visibility: S.FRAGMENT, texture: { sampleType: "float" } }
+    ]
+  });
+  const pipelineLayout = layout => device.createPipelineLayout({ bindGroupLayouts: [layout] });
+  const computePipelineLayout = pipelineLayout(computeLayout);
+  const renderPipelineLayout = pipelineLayout(renderLayout);
+  const screenPipelineLayout = pipelineLayout(screenLayout);
+  const computePipeline = entryPoint => device.createComputePipelineAsync({
+    layout: computePipelineLayout, compute: { module: computeModule, entryPoint }
+  });
+  const blend = {
+    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+    alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }
+  };
+  const drawPipeline = (entryPoint, topology) => device.createRenderPipelineAsync({
+    layout: renderPipelineLayout, primitive: { topology },
+    vertex: { module: drawModule, entryPoint },
+    fragment: { module: drawModule, entryPoint: "color", targets: [{ format: textureFormat, blend }] }
+  });
+  const screenPipeline = (entryPoint, targetFormat) => device.createRenderPipelineAsync({
+    layout: screenPipelineLayout,
+    vertex: { module: screenModule, entryPoint: "screen" },
+    fragment: { module: screenModule, entryPoint, targets: [{ format: targetFormat }] }
+  });
+  const [bin, pursue, advance, triangles, cone, fade, present] = await Promise.all([
+    computePipeline("bin"), computePipeline("pursue"), computePipeline("advance"),
+    drawPipeline("triangle", "triangle-list"), drawPipeline("cone", "line-strip"),
+    screenPipeline("fade", textureFormat), screenPipeline("present", format)
+  ]);
+
+  const group = (layout, buffers) => device.createBindGroup({
+    layout, entries: buffers.map((value, i) => ({ binding: i, resource: { buffer: value } }))
+  });
+  const computeGroups = agentBuffers.map((a, i) =>
+    group(computeLayout, [uniforms, a, agentBuffers[1 - i], heads, links, moments, hunter, best]));
+  const agentGroups = agentBuffers.map(a => group(renderLayout, [uniforms, a, hunter]));
+  const raw = new ArrayBuffer(64);
+  const floats = new Float32Array(raw), ints = new Uint32Array(raw);
+  const clear = { r: 0, g: 0, b: 0, a: 1 };
+  let textures = [], textureViews = [], textureGroups = [];
+  let latest = 0, previousTrail = 0, count = 0, inflight = 0, simTime = 0;
+  let busyRead = false, lastQuery = -1000, gpuMs = null;
+
+  function resize(width, height) {
+    const limit = device.limits.maxTextureDimension2D;
+    const scale = Math.min(devicePixelRatio || 1, 1.5,
+      Math.sqrt(3000000 / (width * height)), limit / width, limit / height);
+    const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
+    if (gpuCanvas.width === w && gpuCanvas.height === h && textures.length) return;
+    for (const texture of textures) texture.destroy();
+    gpuCanvas.width = w;
+    gpuCanvas.height = h;
+    context.configure({ device, format, alphaMode: "opaque" });
+    textures = [0, 1].map(() => device.createTexture({
+      size: [w, h], format: textureFormat, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING
+    }));
+    textureViews = textures.map(texture => texture.createView());
+    textureGroups = textureViews.map(view => device.createBindGroup({
+      layout: screenLayout, entries: [
+        { binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: view }
+      ]
+    }));
+    previousTrail = 0;
+  }
+
+  function stepFrame(s) {
+    if (inflight >= 2) return false;
+    resize(s.w, s.h);
+    if (s.reset) { count = 0; simTime = 0; }
+    if (s.n > count) device.queue.writeBuffer(agentBuffers[latest], count * 16, randomBoids(s.n - count));
+    count = s.n;
+    if (s.predatorCommand) device.queue.writeBuffer(hunter, 0, new Float32Array(s.predatorCommand));
+    const fineX = clamp(Math.floor(s.w / 10), 1, GRID_LIMIT);
+    const fineY = clamp(Math.floor(s.h / 10), 1, GRID_LIMIT);
+    const coarseY = clamp(Math.round(24 * s.h / s.w), 1, 48);
+    simTime += s.dt;
+    floats.set([
+      s.w, s.h, s.dt, s.tracking,
+      Math.min(s.w * 0.01, Math.max(1.45, s.w * 0.01 * Math.sqrt(240 / count))),
+      clamp(0.84 * Math.sqrt(12000 / count), 0.22, 0.90),
+      s.reset ? 0 : Math.exp(-s.real / 0.47), simTime % 3600
+    ]);
+    ints.set([count, 24, coarseY, (s.scatter ? 1 : 0) | (s.predatorCommand?.[3] ? 2 : 0), fineX, fineY, 0, 0], 8);
+    device.queue.writeBuffer(uniforms, 0, raw);
+    const encoder = device.createCommandEncoder();
+
+    if (s.dt > 0 || s.scatter) {
+      const groups = Math.ceil(count / 128);
+      const timeThisStep = timed && !busyRead && s.now - lastQuery > 500;
+      encoder.clearBuffer(heads, 0, fineX * fineY * 4);
+      if (s.tracking > 0) encoder.clearBuffer(moments, 0, 24 * coarseY * 20);
+      if (s.predatorOn) encoder.clearBuffer(best);
+
+      function dispatch(pipeline, workgroups, timing) {
+        const pass = encoder.beginComputePass(timing ? { timestampWrites: timing } : {});
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, computeGroups[latest]);
+        pass.dispatchWorkgroups(workgroups);
+        pass.end();
+      }
+      dispatch(bin, groups, timeThisStep ? { querySet: query, beginningOfPassWriteIndex: 0 } : null);
+      if (s.predatorOn) dispatch(pursue, 1, null);
+      dispatch(advance, groups, timeThisStep ? { querySet: query, endOfPassWriteIndex: 1 } : null);
+      latest = 1 - latest;
+
+      if (timeThisStep) {
+        encoder.resolveQuerySet(query, 0, 2, resolve, 0);
+        encoder.copyBufferToBuffer(resolve, 0, readback, 0, 16);
+        busyRead = true;
+        lastQuery = s.now;
+      }
+    }
+
+    const nextTrail = 1 - previousTrail;
+    const scene = encoder.beginRenderPass({
+      colorAttachments: [{ view: textureViews[nextTrail], clearValue: clear, loadOp: "clear", storeOp: "store" }]
+    });
+    scene.setPipeline(fade);
+    scene.setBindGroup(0, textureGroups[previousTrail]);
+    scene.draw(3);
+    scene.setPipeline(triangles);
+    scene.setBindGroup(0, agentGroups[latest]);
+    scene.draw(3, count + Number(s.predatorOn));
+    if (s.predatorOn) {
+      scene.setPipeline(cone);
+      scene.setBindGroup(0, agentGroups[latest]);
+      scene.draw(33);
+    }
+    scene.end();
+    const display = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: context.getCurrentTexture().createView(), clearValue: clear, loadOp: "clear", storeOp: "store"
+      }]
+    });
+    display.setPipeline(present);
+    display.setBindGroup(0, textureGroups[nextTrail]);
+    display.draw(3);
+    display.end();
+    previousTrail = nextTrail;
+
+    device.queue.submit([encoder.finish()]);
+    inflight++;
+    device.queue.onSubmittedWorkDone().then(() => { inflight--; }, () => { inflight--; });
+    if (query && lastQuery === s.now) {
+      readback.mapAsync(GPUMapMode.READ).then(() => {
+        const time = new BigUint64Array(readback.getMappedRange());
+        gpuMs = Number(time[1] - time[0]) / 1000000;
+        readback.unmap();
+      }).catch(() => { gpuMs = null; }).finally(() => { busyRead = false; });
+    }
+    return true;
+  }
+
+  const result = {
+    render: stepFrame,
+    timing: () => gpuMs === null ? "" : " · " + gpuMs.toFixed(2) + " ms GPU",
+    name: adapter.info?.description || adapter.info?.device || "WebGPU"
+  };
+  device.lost.then(info => { if (engine === result) useCpu(info.message); });
+  device.addEventListener("uncapturederror", event => {
+    console.warn(event.error);
+    if (engine === result) useCpu(event.error.message);
+  });
+  return result;
+}
+
+function makeCpu() {
+  const ctx = cpuCanvas.getContext("2d", { alpha: false });
+  const a = new Float32Array(CPU_MAX * 4), next = new Float32Array(CPU_MAX * 4);
+  const enemy = new Float32Array(4);
+  let n = 0, time = 0, physics = 0;
+  function render(s) {
+    const start = clockNow(), w = s.w, h = s.h, dt = s.dt;
+    const radius = w * 0.10 * (0.5 + s.tracking), radiusSq = radius * radius;
+    const sight = clamp(Math.min(w, h) * 0.34, 60, 240);
+    const avoid = Math.max(36, Math.min(w, h) * 0.15);
+    if (s.reset) { n = 0; time = 0; }
+    if (s.n > n) a.set(randomBoids(s.n - n), n * 4);
+    n = s.n;
+    if (s.predatorCommand) enemy.set(s.predatorCommand);
+    time += dt;
+    if ((dt > 0 || s.predatorCommand) && enemy[3]) {
+      let bestD = sight * sight, dx = 0, dy = 0, found = false;
+      const fx = Math.cos(enemy[2]), fy = Math.sin(enemy[2]);
+      for (let i = 0; i < n * 4; i += 4) {
+        const x = shortest(a[i] - enemy[0]) * w;
+        const y = shortest(a[i + 1] - enemy[1]) * h;
+        const d = x * x + y * y;
+        if (d >= bestD || (!s.predatorCommand && x * fx + y * fy < 0.5735764 * Math.sqrt(d))) continue;
+        bestD = d; dx = x; dy = y; found = true;
+      }
+      const aim = found && bestD > 0.000001 ? Math.atan2(dy, dx) : enemy[2];
+      const limit = Math.PI / 2 * dt;
+      enemy[2] = s.predatorCommand && found ? aim
+        : enemy[2] + (found ? clamp(turn(aim - enemy[2]), -limit, limit) : Math.PI / 6 * dt);
+      const distance = found ? Math.min(16 * dt, Math.sqrt(bestD)) : 7.2 * dt;
+      enemy[0] = wrap(enemy[0] + Math.cos(enemy[2]) * distance / w);
+      enemy[1] = wrap(enemy[1] + Math.sin(enemy[2]) * distance / h);
+    }
+    if (dt > 0 || s.scatter) {
+      for (let i = 0; i < n * 4; i += 4) {
+        const x = a[i], y = a[i + 1], speed = Math.min(10, Math.hypot(a[i + 2], a[i + 3]));
+        const fx = a[i + 2] / speed, fy = a[i + 3] / speed;
+        const current = Math.atan2(fy, fx);
+        let angle = current;
+        if (s.scatter) {
+          angle = Math.atan2((y - 0.5) * h, (x - 0.5) * w);
+        } else {
+          let sx = fx * 0.75, sy = fy * 0.75, ax = 0, ay = 0, cx = 0, cy = 0, neighbors = 0;
+          for (let j = 0; j < n * 4; j += 4) {
+            if (j === i) continue;
+            const dx = shortest(a[j] - x) * w, dy = shortest(a[j + 1] - y) * h;
+            const d2 = dx * dx + dy * dy;
+            if (d2 > 0.000001 && d2 < 100) {
+              const force = 110 / (Math.sqrt(d2) * Math.max(0.25, d2));
+              sx -= dx * force; sy -= dy * force;
+            }
+            if (s.tracking > 0 && d2 <= radiusSq) {
+              cx += dx; cy += dy; neighbors++;
+              if (d2 > 0.000001 && d2 <= radiusSq * 0.64 && dx * fx + dy * fy >= 0.9063078 * Math.sqrt(d2)) {
+                ax += a[j + 2]; ay += a[j + 3];
+              }
+            }
+          }
+          const phase = i * 0.599991;
+          if (ax || ay) {
+            const noise = Math.sin(time * 2.1 + phase) * speed * 0.031416;
+            const target = Math.atan2(ay, ax) + noise;
+            const weight = 2.44 * s.tracking * (1 - 0.045 * speed);
+            sx += Math.cos(target) * weight; sy += Math.sin(target) * weight;
+          }
+          if (neighbors) {
+            const weight = 2.24 * s.tracking * (1 + Math.sin(time * 1.27 + phase) * 0.25);
+            const scale = weight / Math.max(neighbors * radius * 0.4, Math.hypot(cx, cy), 1);
+            sx += cx * scale; sy += cy * scale;
+          }
+          if (enemy[3]) {
+            const dx = shortest(x - enemy[0]) * w, dy = shortest(y - enemy[1]) * h;
+            const distance = Math.hypot(dx, dy);
+            if (distance < avoid) {
+              const weight = 9 * (1 - distance / avoid);
+              sx += (distance > 0.001 ? dx / distance : -fy) * weight;
+              sy += (distance > 0.001 ? dy / distance : fx) * weight;
+            }
+          }
+          const limit = Math.PI / 4 * dt;
+          if (sx || sy) angle += clamp(turn(Math.atan2(sy, sx) - current), -limit, limit);
+        }
+        const vx = Math.cos(angle) * (s.scatter ? 10 : speed);
+        const vy = Math.sin(angle) * (s.scatter ? 10 : speed);
+        next[i] = wrap(x + vx * dt / w); next[i + 1] = wrap(y + vy * dt / h);
+        next[i + 2] = vx; next[i + 3] = vy;
+      }
+      a.set(next.subarray(0, n * 4));
+      physics = clockNow() - start;
+    }
+    const scale = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(3000000 / (w * h)));
+    const bw = Math.max(1, Math.floor(w * scale)), bh = Math.max(1, Math.floor(h * scale));
+    if (cpuCanvas.width !== bw || cpuCanvas.height !== bh) {
+      cpuCanvas.width = bw; cpuCanvas.height = bh;
+    }
+    ctx.setTransform(bw / w, 0, 0, bh / h, 0, 0);
+    ctx.fillStyle = "rgba(0,0,0," + (s.reset ? 1 : 1 - Math.exp(-s.real / 0.47)) + ")";
+    ctx.fillRect(0, 0, w, h);
+    const base = w * 0.01 * Math.min(1, Math.sqrt(240 / n));
+    function triangle(x, y, fx, fy, size) {
+      ctx.moveTo(x + fx * size * 0.85, y + fy * size * 0.85);
+      ctx.lineTo(x - (fx + fy) * size * 0.5, y + (fx - fy) * size * 0.5);
+      ctx.lineTo(x + (fy - fx) * size * 0.5, y - (fx + fy) * size * 0.5);
+      ctx.closePath();
+    }
+    for (let k = 0; k < 4; k++) {
+      ctx.beginPath();
+      for (let i = k * 4; i < n * 4; i += 16) {
+        const speed = Math.hypot(a[i + 2], a[i + 3]);
+        triangle(a[i] * w, a[i + 1] * h, a[i + 2] / speed, a[i + 3] / speed, base);
+      }
+      ctx.fillStyle = ["#349a69", "#52c589", "#78dda1", "#b2efc5"][k];
+      ctx.fill();
+    }
+    if (enemy[3]) {
+      const x = enemy[0] * w, y = enemy[1] * h, angle = enemy[2];
+      ctx.strokeStyle = "#ffa86e65";
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.arc(x, y, sight, angle - 0.959931, angle + 0.959931);
+      ctx.closePath(); ctx.stroke();
+      ctx.beginPath(); triangle(x, y, Math.cos(angle), Math.sin(angle), Math.max(11, w * 0.012));
+      ctx.fillStyle = "#ffa86e"; ctx.fill();
+    }
+    return true;
+  }
+  return { limited: true, render, timing: () => " · " + physics.toFixed(2) + " ms CPU" };
+}
+
+function useCpu(reason) {
+  if (engine?.limited) return;
+  if (reason) console.warn(reason);
+  gpuCanvas.hidden = true;
+  cpuCanvas.hidden = false;
+  population.max = CPU_MAX;
+  population.value = CPU_MAX;
+  for (const button of presets) button.disabled = true;
+  $("backend").textContent = "Canvas fallback";
+  $("hint").textContent = "WebGPU unavailable. Click or tap to place the predator.";
+  predatorOn = false;
+  predatorCommand = null;
+  engine = makeCpu();
+  updateLabels();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!sampleStart) sampleStart = now;
+  const real = lastFrame === null ? 1 / 60 : clamp((now - lastFrame) / 1000, 0.001, 0.05);
+  const state = {
+    w: Math.max(1, innerWidth), h: Math.max(1, innerHeight), real, now,
+    dt: paused ? 0 : Math.min(real * Number(clock.value), 0.12),
+    n: Number(population.value), tracking: Number(tracking.value) / 100,
+    scatter, reset: wantReset, predatorOn, predatorCommand
+  };
+  try {
+    if (engine.render(state)) {
+      rendered++;
+      lastFrame = now;
+      scatter = false;
+      wantReset = false;
+      predatorCommand = null;
+    }
+  } catch (error) {
+    if (!engine.limited) useCpu(error.message);
+    else {
+      $("backend").textContent = "Display error";
+      $("hint").textContent = error.message;
+      paused = true;
+      updateLabels();
+    }
+  }
+  if (now - sampleStart >= 750) {
+    const fps = Math.round(rendered * 1000 / (now - sampleStart));
+    $("performance").textContent = (paused ? "Paused" : fps + " FPS") + engine.timing();
+    rendered = 0;
+    sampleStart = now;
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  lastFrame = null;
+  sampleStart = 0;
+  rendered = 0;
+});
+updateLabels();
+makeGpu().then(result => {
+  engine = result;
+  $("backend").textContent = "WebGPU";
+  $("backend").title = result.name;
+}).catch(error => useCpu(error.message)).finally(() => requestAnimationFrame(frame));
+</script>
+</body>
+</html>
