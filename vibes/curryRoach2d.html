@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reality Matrix Simulator</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0c1218;
+  --panel: #121b25;
+  --plot: #101821;
+  --border: #273747;
+  --text: #e8f1f8;
+  --muted: #a3b6c9;
+  --reality: #61c7ff;
+  --agent: #67e6b3;
+  --affordance: #ffc87b;
+  font: 15px/1.45 system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+main { max-width: 1440px; margin: auto; padding: clamp(16px, 3vw, 40px); }
+header, .plot-bar, .legend, .pagination, .actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+header, .plot-bar { justify-content: space-between; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(1.6rem, 4vw, 2.45rem); letter-spacing: -.045em; line-height: 1.12; }
+h2 { font-size: 1.12rem; }
+h3 { font-size: .9rem; font-weight: 600; }
+#engine {
+  border: 1px solid var(--border); border-radius: 30px; padding: 5px 11px;
+  color: var(--muted); font-size: .82rem;
+}
+#engine[data-gpu="true"] { color: var(--agent); }
+.controls {
+  margin: 23px 0 14px; border: 1px solid var(--border); border-radius: 12px;
+  padding: 15px; background: var(--panel); display: grid;
+  grid-template-columns: max-content minmax(160px, 1fr) max-content; gap: 16px;
+  align-items: end;
+}
+form { display: flex; flex-wrap: wrap; gap: 9px; align-items: end; }
+.field { display: grid; gap: 5px; color: var(--muted); font-size: .83rem; }
+.field > span { display: flex; justify-content: space-between; gap: 10px; }
+input, button { font: inherit; color: inherit; }
+input[type=number], button {
+  background: var(--plot); border: 1px solid var(--border); border-radius: 7px;
+  min-height: 38px; padding: 6px 11px;
+}
+input[type=number] { width: 100px; color: var(--text); }
+input[type=range] { width: 100%; margin: 0; height: 38px; accent-color: var(--accent, var(--agent)); }
+button { cursor: pointer; font-size: .86rem; font-weight: 650; }
+button:hover:enabled { border-color: var(--muted); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--reality); outline-offset: 2px; }
+button:disabled { opacity: .47; cursor: default; }
+#run { min-width: 73px; background: var(--agent); color: #0d201a; border-color: var(--agent); }
+#rateTarget { font-weight: 650; color: var(--text); }
+.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 0 0 23px; }
+.stats div { background: var(--panel); border: 1px solid var(--border); border-radius: 9px; padding: 10px 13px; min-width: 0; }
+dt { font-size: .8rem; color: var(--muted); }
+dd { margin: 2px 0 0; font-size: clamp(1rem, 2.5vw, 1.38rem); font-variant-numeric: tabular-nums; }
+#realNorm { color: var(--reality); }
+#agentNorm { color: var(--agent); }
+#used { color: var(--affordance); }
+.plot-bar { margin-bottom: 10px; }
+.legend { gap: 12px; color: var(--muted); font-size: .8rem; }
+.legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: var(--swatch); margin-right: 5px; }
+#pages { font-size: .8rem; color: var(--muted); }
+.pagination button { min-height: 31px; padding: 4px 9px; }
+#plots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.plot-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); background: var(--plot); border-radius: 9px; }
+.plot-card h3 { padding: 9px 12px 0; }
+canvas { display: block; width: 100%; height: clamp(145px, 17vw, 240px); }
+footer { margin-top: 10px; color: var(--muted); font-size: .8rem; }
+[hidden] { display: none !important; }
+@media (max-width: 875px) {
+  .controls { grid-template-columns: 1fr 1fr; }
+  .actions { grid-column: 1 / -1; }
+  #plots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .controls { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #plots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 360px) { #plots { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Reality Matrix Simulator</h1>
+    <span id="engine" role="status">Checking WebGPU…</span>
+  </header>
+
+  <section class="controls" aria-label="Simulation controls">
+    <form id="configuration">
+      <label class="field">Dimensions <input id="dimensions" type="number" min="1" max="64" step="1" value="16" required></label>
+      <label class="field">Affordances <input id="affordances" type="number" min="0" max="8192" step="1" value="32" required></label>
+      <button type="submit" id="reset" title="Start a new run using these settings">Reset &amp; apply</button>
+    </form>
+    <label class="field" for="speed">
+      <span>Simulation speed <output id="rateTarget" for="speed">10 steps/s</output></span>
+      <input id="speed" type="range" min="0" max="12" step="1" value="4">
+    </label>
+    <div class="actions">
+      <button id="run" type="button">Start</button>
+      <button id="step" type="button">Single step</button>
+    </div>
+  </section>
+
+  <dl class="stats" aria-label="Simulation measurements">
+    <div><dt>Step</dt><dd id="timestep">0</dd></div>
+    <div><dt>Steps/s</dt><dd id="actualRate">0</dd></div>
+    <div><dt>Reality magnitude</dt><dd id="realNorm">—</dd></div>
+    <div><dt>Agent magnitude</dt><dd id="agentNorm">—</dd></div>
+    <div><dt>Chosen affordance</dt><dd id="used">—</dd></div>
+  </dl>
+
+  <section aria-labelledby="plotTitle">
+    <div class="plot-bar">
+      <h2 id="plotTitle">Dimension trajectories</h2>
+      <div class="legend" aria-label="Plot legend">
+        <span><i style="--swatch:var(--reality)"></i>Reality</span>
+        <span><i style="--swatch:var(--agent)"></i>Agent</span>
+        <span><i style="--swatch:var(--affordance)"></i>Chosen affordance</span>
+      </div>
+      <div class="pagination" id="pagination" hidden>
+        <button id="previous" type="button">Previous</button>
+        <span id="pages"></span>
+        <button id="next" type="button">Next</button>
+      </div>
+    </div>
+    <div id="plots"></div>
+    <footer id="plotNote">Trails show up to 600 recent steps. Axes are fixed from −2 to 2.</footer>
+  </section>
+  <noscript>Enable JavaScript to run this simulation.</noscript>
+</main>
+
+<script>
+'use strict';
+
+const GROUP_SIZE = 128;
+const MATRIX_CAPACITY = 64 * 64;
+const MAX_BATCH = 32;
+const TRAIL_LENGTH = 600;
+const PAIRS_PER_PAGE = 8;
+const speeds = [1, 2, 4, 6, 10, 20, 30, 60, 120, 240, 480, 960, Infinity];
+const element = id => document.getElementById(id);
+
+// One workgroup shares the two QR factorizations and reduces the affordance
+// scores. State stays on the device across batches. Only plot samples come back.
+const shader = /* wgsl */ `
+struct Parameters {
+  dimensions: u32,
+  affordances: u32,
+  steps: u32,
+  firstStep: u32,
+  seed: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: Parameters;
+@group(0) @binding(1) var<storage, read> actions: array<f32>;
+@group(0) @binding(2) var<storage, read_write> state: array<f32>;
+@group(0) @binding(3) var<storage, read_write> samples: array<f32>;
+
+// Reused for the score reduction once the rotation matrix is no longer needed.
+var<workgroup> scratch: array<f32, ${MATRIX_CAPACITY}>;
+
+fn hash(value: u32) -> u32 {
+  var x = value;
+  x = (x ^ (x >> 16u)) * 0x7feb352du;
+  x = (x ^ (x >> 15u)) * 0x846ca68bu;
+  return x ^ (x >> 16u);
+}
+
+fn uniform01(value: u32) -> f32 {
+  return (f32(hash(value) >> 9u) + 0.5) / 8388608.0;
+}
+
+fn gaussian(index: u32, key: u32) -> f32 {
+  let a = uniform01(key + 2u * index);
+  let b = uniform01(key + 2u * index + 1u);
+  return sqrt(-2.0 * log(a)) * cos(6.283185307179586 * b);
+}
+
+// Right-looking modified Gram-Schmidt QR with positive diagonal of R.
+// Each active lane orthogonalizes one of the remaining columns.
+fn orthonormalize(lane: u32) {
+  let n = params.dimensions;
+  for (var pivot = 0u; pivot < n; pivot++) {
+    if (lane == pivot) {
+      var squaredNorm = 0.0;
+      for (var row = 0u; row < n; row++) {
+        let value = scratch[row * n + pivot];
+        squaredNorm += value * value;
+      }
+      let norm = sqrt(squaredNorm);
+      for (var row = 0u; row < n; row++) {
+        scratch[row * n + pivot] /= norm;
+      }
+    }
+    workgroupBarrier();
+    if (lane > pivot && lane < n) {
+      var projection = 0.0;
+      for (var row = 0u; row < n; row++) {
+        projection += scratch[row * n + pivot] * scratch[row * n + lane];
+      }
+      for (var row = 0u; row < n; row++) {
+        scratch[row * n + lane] -= projection * scratch[row * n + pivot];
+      }
+    }
+    workgroupBarrier();
+  }
+}
+
+@compute @workgroup_size(${GROUP_SIZE})
+fn simulate(@builtin(local_invocation_index) lane: u32) {
+  let n = params.dimensions;
+  let k = params.affordances;
+  let scoreOffset = 2u * n;
+  let indexOffset = scoreOffset + ${GROUP_SIZE}u;
+  for (var s = 0u; s < params.steps; s++) {
+    let key = params.seed + (params.firstStep + s) * 0x9e3779b9u;
+    for (var i = lane; i < n * n; i += ${GROUP_SIZE}u) {
+      scratch[i] = gaussian(i, key);
+    }
+    workgroupBarrier();
+    orthonormalize(lane);
+    for (var i = lane; i < n * n; i += ${GROUP_SIZE}u) {
+      scratch[i] = 0.1 * scratch[i] + select(0.0, 0.9, i / n == i % n);
+    }
+    workgroupBarrier();
+    orthonormalize(lane);
+
+    var reality = 0.0;
+    var agent = 0.0;
+    if (lane < n) {
+      for (var col = 0u; col < n; col++) {
+        let sign = select(1.0, -1.0, scratch[col * n + col] < 0.0);
+        reality += scratch[lane * n + col] * sign * state[col];
+      }
+      agent = state[n + lane];
+    }
+    workgroupBarrier();
+    if (lane < n) {
+      scratch[lane] = reality;
+      scratch[n + lane] = agent;
+    }
+    workgroupBarrier();
+
+    var bestScore = 0.0;
+    var bestIndex = k;
+    for (var index = lane; index < k; index += ${GROUP_SIZE}u) {
+      var score = 0.0;
+      var overlaps = false;
+      for (var dim = 0u; dim < n; dim++) {
+        let value = actions[dim * k + index];
+        score += value * scratch[n + dim];
+        overlaps = overlaps || (value != 0.0 && scratch[dim] != 0.0);
+      }
+      if (overlaps && score < bestScore) {
+        bestScore = score;
+        bestIndex = index;
+      }
+    }
+    scratch[scoreOffset + lane] = bestScore;
+    scratch[indexOffset + lane] = f32(bestIndex);
+    workgroupBarrier();
+    for (var stride = ${GROUP_SIZE / 2}u; stride > 0u; stride >>= 1u) {
+      if (lane < stride) {
+        let otherScore = scratch[scoreOffset + lane + stride];
+        let otherIndex = scratch[indexOffset + lane + stride];
+        if (otherScore < scratch[scoreOffset + lane] ||
+            (otherScore == scratch[scoreOffset + lane] && otherIndex < scratch[indexOffset + lane])) {
+          scratch[scoreOffset + lane] = otherScore;
+          scratch[indexOffset + lane] = otherIndex;
+        }
+      }
+      workgroupBarrier();
+    }
+
+    let chosen = u32(scratch[indexOffset]);
+    let offset = (2u * n + 1u) * s;
+    if (lane < n) {
+      if (chosen < k) {
+        agent += actions[lane * k + chosen];
+      }
+      agent += 0.1 * (reality - agent);
+      state[lane] = reality;
+      state[n + lane] = agent;
+      samples[offset + lane] = reality;
+      samples[offset + n + lane] = agent;
+    }
+    if (lane == 0u) {
+      samples[offset + 2u * n] = f32(chosen);
+    }
+    storageBarrier();
+    workgroupBarrier();
+  }
+}
+`;
+
+async function openGPU() {
+  if (!navigator.gpu) throw new Error('WebGPU is unavailable in this browser context.');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('No WebGPU adapter was found.');
+  const device = await adapter.requestDevice();
+  try {
+    const module = device.createShaderModule({ code: shader });
+    const info = await module.getCompilationInfo();
+    const errors = info.messages.filter(message => message.type === 'error');
+    if (errors.length) throw new Error(errors.map(message => message.message).join('\n'));
+    const pipeline = await device.createComputePipelineAsync({
+      layout: 'auto', compute: { module, entryPoint: 'simulate' }
+    });
+    return { device, pipeline, software: adapter.info?.isFallbackAdapter === true };
+  } catch (error) {
+    device.destroy();
+    throw error;
+  }
+}
+
+class GPUModel {
+  constructor({ device, pipeline }, model) {
+    this.device = device;
+    this.model = model;
+    const usage = GPUBufferUsage;
+    const { n, table, state } = model;
+    this.bytesPerStep = (2 * n + 1) * 4;
+    this.params = device.createBuffer({ size: 32, usage: usage.UNIFORM | usage.COPY_DST });
+    this.actions = device.createBuffer({
+      size: Math.max(4, table.byteLength), usage: usage.STORAGE | usage.COPY_DST
+    });
+    this.state = device.createBuffer({ size: state.byteLength, usage: usage.STORAGE | usage.COPY_DST });
+    this.output = device.createBuffer({
+      size: this.bytesPerStep * MAX_BATCH, usage: usage.STORAGE | usage.COPY_SRC
+    });
+    this.readback = device.createBuffer({
+      size: this.bytesPerStep * MAX_BATCH, usage: usage.MAP_READ | usage.COPY_DST
+    });
+    if (table.length) device.queue.writeBuffer(this.actions, 0, table);
+    device.queue.writeBuffer(this.state, 0, state);
+    this.bindings = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [this.params, this.actions, this.state, this.output].map((buffer, binding) => ({
+        binding, resource: { buffer }
+      }))
+    });
+    this.pipeline = pipeline;
+  }
+
+  async batch(count) {
+    const { device, model } = this;
+    const parameters = new Uint32Array([model.n, model.k, count, model.steps, model.seed, 0, 0, 0]);
+    device.queue.writeBuffer(this.params, 0, parameters);
+    const commands = device.createCommandEncoder();
+    const pass = commands.beginComputePass();
+    pass.setPipeline(this.pipeline);
+    pass.setBindGroup(0, this.bindings);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    const bytes = count * this.bytesPerStep;
+    commands.copyBufferToBuffer(this.output, 0, this.readback, 0, bytes);
+    device.queue.submit([commands.finish()]);
+    await this.readback.mapAsync(GPUMapMode.READ, 0, bytes);
+    try {
+      return new Float32Array(this.readback.getMappedRange(0, bytes)).slice();
+    } finally {
+      this.readback.unmap();
+    }
+  }
+
+  destroy() {
+    for (const buffer of [this.params, this.actions, this.state, this.output, this.readback]) buffer.destroy();
+  }
+}
+
+function uniform01(x) {
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (((x ^ (x >>> 16)) >>> 9) + 0.5) / 8388608;
+}
+
+// CPU fallback uses the same recurrence with double-precision QR.
+function orthonormalize(matrix, n) {
+  for (let pivot = 0; pivot < n; pivot++) {
+    const offset = pivot * n;
+    let normSquared = 0;
+    for (let r = 0; r < n; r++) normSquared += matrix[offset + r] ** 2;
+    const norm = Math.sqrt(normSquared);
+    for (let r = 0; r < n; r++) matrix[offset + r] /= norm;
+    for (let col = pivot + 1; col < n; col++) {
+      const next = col * n;
+      let projection = 0;
+      for (let r = 0; r < n; r++) projection += matrix[offset + r] * matrix[next + r];
+      for (let r = 0; r < n; r++) matrix[next + r] -= projection * matrix[offset + r];
+    }
+  }
+}
+
+class Model {
+  constructor(n, k, seed = Math.floor(Math.random() * 2 ** 32)) {
+    this.n = n;
+    this.k = k;
+    this.seed = seed;
+    this.state = new Float32Array(2 * n);
+    this.table = new Float32Array(n * k);
+    this.matrix = new Float64Array(n * n);
+    this.rotated = new Float64Array(n);
+    this.history = new Float32Array(TRAIL_LENGTH * 2 * n);
+    this.head = 0;
+    this.length = 0;
+    this.steps = 0;
+    this.chosen = k;
+    const key = seed ^ 0xefa42a6d;
+    for (let i = 0; i < n; i++) this.state[i] = 2 * uniform01(key + i) - 1;
+    for (let i = 0; i < this.table.length; i++) {
+      const index = key + n + 2 * i;
+      if (uniform01(index) >= 0.5) this.table[i] = 0.5 * uniform01(index + 1) - 0.25;
+    }
+    this.record();
+  }
+
+  record() {
+    this.history.set(this.state, this.head * this.state.length);
+    this.head = (this.head + 1) % TRAIL_LENGTH;
+    this.length = Math.min(TRAIL_LENGTH, this.length + 1);
+  }
+
+  accept(samples, count) {
+    const length = this.state.length;
+    if (samples.some(value => !Number.isFinite(value))) {
+      throw new Error('The GPU returned a non-finite result.');
+    }
+    for (let i = 0; i < count; i++) {
+      const offset = i * (length + 1);
+      this.state.set(samples.subarray(offset, offset + length));
+      this.chosen = samples[offset + length];
+      this.steps++;
+      this.record();
+    }
+  }
+
+  step() {
+    const { n, k, matrix, rotated, state, table } = this;
+    const key = (this.seed + Math.imul(this.steps, 0x9e3779b9)) >>> 0;
+    for (let col = 0; col < n; col++) {
+      for (let row = 0; row < n; row++) {
+        const index = key + 2 * (row * n + col);
+        const a = uniform01(index);
+        const b = uniform01(index + 1);
+        matrix[col * n + row] = Math.sqrt(-2 * Math.log(a)) * Math.cos(2 * Math.PI * b);
+      }
+    }
+    orthonormalize(matrix, n);
+    for (let i = 0; i < matrix.length; i++) matrix[i] *= 0.1;
+    for (let dim = 0; dim < n; dim++) matrix[dim * (n + 1)] += 0.9;
+    orthonormalize(matrix, n);
+
+    rotated.fill(0);
+    for (let col = 0; col < n; col++) {
+      const offset = col * n;
+      const component = matrix[offset + col] < 0 ? -state[col] : state[col];
+      for (let row = 0; row < n; row++) rotated[row] += matrix[offset + row] * component;
+    }
+
+    let best = 0;
+    let chosen = k;
+    for (let i = 0; i < k; i++) {
+      let overlap = false;
+      let score = 0;
+      for (let dim = 0; dim < n; dim++) {
+        const value = table[dim * k + i];
+        score += value * state[n + dim];
+        overlap ||= value !== 0 && rotated[dim] !== 0;
+      }
+      if (overlap && score < best) {
+        best = score;
+        chosen = i;
+      }
+    }
+
+    for (let dim = 0; dim < n; dim++) {
+      const change = chosen < k ? table[dim * k + chosen] : 0;
+      const moved = state[n + dim] + change;
+      state[dim] = rotated[dim];
+      state[n + dim] = moved + 0.1 * (rotated[dim] - moved);
+    }
+    this.chosen = chosen;
+    this.steps++;
+    this.record();
+  }
+}
+
+const colors = ['#61c7ff', '#67e6b3', '#ffc87b'];
+let model;
+let gpu = null;
+let compute = null;
+let running = false;
+let pending = false;
+let pendingReset = null;
+let singleStep = false;
+let credit = 0;
+let previousFrame = null;
+let rateStart = null;
+let rateStep = 0;
+let target = speeds[4];
+let page = 0;
+let plots = [];
+let dirty = true;
+let lastDraw = 0;
+let batchLimit = 8;
+
+function status(label, detail, active = false) {
+  const badge = element('engine');
+  badge.textContent = label;
+  badge.title = detail;
+  badge.dataset.gpu = active;
+}
+
+function fallback(error) {
+  const device = gpu?.device;
+  gpu = null;
+  compute?.destroy();
+  compute = null;
+  device?.destroy();
+  status('CPU fallback', error.message || String(error));
+  console.info('CPU fallback:', error);
+}
+
+function syncButtons() {
+  element('run').textContent = running ? 'Pause' : 'Start';
+  element('step').disabled = running || pending || singleStep;
+}
+
+function setRunning(value) {
+  running = value;
+  credit = 0;
+  previousFrame = null;
+  rateStart = null;
+  element('actualRate').textContent = '0';
+  syncButtons();
+}
+
+function reset(n, k) {
+  setRunning(false);
+  singleStep = false;
+  compute?.destroy();
+  compute = null;
+  model = new Model(n, k);
+  if (gpu) {
+    try {
+      compute = new GPUModel(gpu, model);
+    } catch (error) {
+      fallback(error);
+    }
+  }
+  batchLimit = 8;
+  page = 0;
+  buildPlots();
+  updateStats();
+  syncButtons();
+}
+
+function updateStats() {
+  const { state, n, k, chosen, steps } = model;
+  element('timestep').textContent = steps.toLocaleString();
+  element('realNorm').textContent = Math.hypot(...state.subarray(0, n)).toFixed(4);
+  element('agentNorm').textContent = Math.hypot(...state.subarray(n)).toFixed(4);
+  element('used').textContent = chosen < k ? '#' + (chosen + 1) : '—';
+}
+
+function buildPlots() {
+  const pairs = Math.ceil(model.n / 2);
+  const pageCount = Math.ceil(pairs / PAIRS_PER_PAGE);
+  element('pagination').hidden = pageCount <= 1;
+  element('pages').textContent = (page + 1) + ' / ' + pageCount;
+  element('previous').disabled = page === 0;
+  element('next').disabled = page + 1 === pageCount;
+  const container = element('plots');
+  container.replaceChildren();
+  plots = [];
+  const end = Math.min(pairs, (page + 1) * PAIRS_PER_PAGE);
+  for (let pair = page * PAIRS_PER_PAGE; pair < end; pair++) {
+    const x = pair * 2;
+    const y = x + 1 < model.n ? x + 1 : -1;
+    const title = y < 0 ? 'Dimension ' + x + ' (1D)' : 'Dimensions ' + x + ' & ' + y;
+    const card = document.createElement('article');
+    card.className = 'plot-card';
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', title + ' trajectory plot');
+    card.append(heading, canvas);
+    container.append(card);
+    plots.push({ canvas, ctx: canvas.getContext('2d'), x, y });
+  }
+  dirty = true;
+}
+
+function drawPlot({ canvas, ctx, x, y }) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(width * dpr);
+  const pixelHeight = Math.round(height * dpr);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const span = Math.min(width - 52, height - 34);
+  if (span <= 0) return;
+  const left = (width - span) / 2 + 8;
+  const top = 10;
+  const px = value => left + span * (value + 2) / 4;
+  const py = value => top + span * (2 - value) / 4;
+
+  ctx.font = '10px system-ui';
+  ctx.fillStyle = '#a3b6c9';
+  ctx.lineWidth = 1;
+  for (let tick = -2; tick <= 2; tick++) {
+    ctx.strokeStyle = tick === 0 ? '#42586d' : '#273747';
+    ctx.beginPath();
+    ctx.moveTo(px(tick), top);
+    ctx.lineTo(px(tick), top + span);
+    ctx.moveTo(left, py(tick));
+    ctx.lineTo(left + span, py(tick));
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillText(String(tick), px(tick), top + span + 13);
+    if (y >= 0) {
+      ctx.textAlign = 'right';
+      ctx.fillText(String(tick), left - 5, py(tick) + 3);
+    }
+  }
+
+  ctx.textAlign = 'center';
+  ctx.fillText('Dim ' + x, width / 2 + 8, top + span + 23);
+  if (y >= 0) {
+    ctx.save();
+    ctx.translate(left - 19, top + span / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText('Dim ' + y, 0, 0);
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left - 1, top - 1, span + 2, span + 2);
+  ctx.clip();
+  const { n, k, state, table, head, length, history, chosen } = model;
+  const oldest = (head - length + TRAIL_LENGTH) % TRAIL_LENGTH;
+  ctx.lineWidth = 1.1;
+  for (let trace = 0; trace < 2; trace++) {
+    const offset = trace * n;
+    const color = colors[trace];
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    for (let i = 0; i < length; i++) {
+      const index = ((oldest + i) % TRAIL_LENGTH) * 2 * n + offset;
+      const cx = px(history[index + x]);
+      const cy = py(y < 0 ? 0 : history[index + y]);
+      if (i === 0) ctx.moveTo(cx, cy);
+      else ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px(state[offset + x]), py(y < 0 ? 0 : state[offset + y]), 3, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  if (chosen < k) {
+    const cx = px(table[x * k + chosen]);
+    const cy = py(y < 0 ? 0 : table[y * k + chosen]);
+    ctx.fillStyle = colors[2];
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 4);
+    ctx.lineTo(cx + 4, cy);
+    ctx.lineTo(cx, cy + 4);
+    ctx.lineTo(cx - 4, cy);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+async function runGPU(count) {
+  pending = true;
+  syncButtons();
+  const start = performance.now();
+  try {
+    const samples = await compute.batch(count);
+    model.accept(samples, count);
+    const duration = performance.now() - start;
+    if (count === batchLimit && duration < 10) batchLimit = Math.min(MAX_BATCH, batchLimit * 2);
+    if (duration > 30) batchLimit = Math.max(1, Math.floor(count / 2));
+    dirty = true;
+  } catch (error) {
+    fallback(error);
+    // Resume from the last accepted sample if a dispatch is interrupted.
+    if (running && Number.isFinite(target)) credit = Math.min(MAX_BATCH, credit + count);
+    if (!running && count === 1) {
+      model.step();
+      dirty = true;
+    }
+  } finally {
+    pending = false;
+    if (pendingReset) {
+      const configuration = pendingReset;
+      pendingReset = null;
+      reset(...configuration);
+    }
+    syncButtons();
+  }
+}
+
+function frame(now) {
+  const elapsed = previousFrame === null ? 0 : Math.min(250, now - previousFrame);
+  previousFrame = now;
+  if (running && Number.isFinite(target)) credit = Math.min(MAX_BATCH, credit + elapsed * target / 1000);
+  if (!pending) {
+    let count = 0;
+    if (singleStep) {
+      count = 1;
+      singleStep = false;
+    } else if (running) {
+      count = Number.isFinite(target) ? Math.floor(credit) : MAX_BATCH;
+    }
+    if (count && compute) {
+      count = Math.min(count, batchLimit);
+      if (running && Number.isFinite(target)) credit -= count;
+      void runGPU(count);
+    } else if (count) {
+      const deadline = performance.now() + 8;
+      do {
+        model.step();
+        if (running && Number.isFinite(target)) credit--;
+        count--;
+      } while (count > 0 && performance.now() < deadline);
+      dirty = true;
+      syncButtons();
+    }
+  }
+
+  if (running) {
+    if (rateStart === null) {
+      rateStart = now;
+      rateStep = model.steps;
+    } else if (now - rateStart >= 1000) {
+      const measured = (model.steps - rateStep) * 1000 / (now - rateStart);
+      element('actualRate').textContent = Math.round(measured).toLocaleString();
+      rateStart = now;
+      rateStep = model.steps;
+    }
+  }
+  if (dirty && now - lastDraw >= 33) {
+    for (const plot of plots) drawPlot(plot);
+    updateStats();
+    lastDraw = now;
+    dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+element('configuration').addEventListener('submit', event => {
+  event.preventDefault();
+  const configuration = [element('dimensions').valueAsNumber, element('affordances').valueAsNumber];
+  if (pending) {
+    setRunning(false);
+    pendingReset = configuration;
+  } else {
+    reset(...configuration);
+  }
+});
+
+element('speed').addEventListener('input', event => {
+  target = speeds[event.target.valueAsNumber];
+  credit = 0;
+  const label = Number.isFinite(target) ? target + ' steps/s' : 'Maximum';
+  element('rateTarget').textContent = label;
+  event.target.setAttribute('aria-valuetext', label);
+});
+element('speed').setAttribute('aria-valuetext', '10 steps/s');
+
+element('run').addEventListener('click', () => {
+  singleStep = false;
+  setRunning(!running);
+});
+element('step').addEventListener('click', () => {
+  singleStep = true;
+  syncButtons();
+});
+element('previous').addEventListener('click', () => {
+  page--;
+  buildPlots();
+});
+element('next').addEventListener('click', () => {
+  page++;
+  buildPlots();
+});
+
+new ResizeObserver(() => { dirty = true; }).observe(element('plots'));
+reset(16, 32);
+requestAnimationFrame(frame);
+
+void openGPU().then(context => {
+  gpu = context;
+  compute = new GPUModel(gpu, model);
+  status(
+    context.software ? 'WebGPU · software adapter' : 'WebGPU compute',
+    'Reality rotations and affordance scoring run through WebGPU.',
+    !context.software
+  );
+  void context.device.lost.then(info => {
+    if (gpu === context) fallback(new Error(info.message || 'The WebGPU device was lost.'));
+  });
+}).catch(fallback);
+</script>
+</body>
+</html>
