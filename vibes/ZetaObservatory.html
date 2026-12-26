@@ -1,0 +1,85 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Zeta Observatory</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#03050b;color:#f2f5fa;font:14px system-ui;overflow:hidden;--mint:#71efdf;--edge:#ffffff20}canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+header,footer,.row,button,.group{display:flex;align-items:center;gap:10px}header,footer,aside,#legend{position:absolute}header{top:0;width:100%;padding:22px 3%;background:linear-gradient(#03050be0,transparent)}strong{font:550 20px system-ui;letter-spacing:-.7px}.grow{flex:1}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+button,select,input[type=number]{background:#10141fe6;border:1px solid var(--edge);border-radius:9px;padding:10px 13px;color:inherit;font:inherit;cursor:pointer;justify-content:center}button:hover,select:hover{border-color:var(--mint)}.icon{padding:10px}aside,footer,dialog{background:#0c101be8;border:1px solid var(--edge);border-radius:18px;backdrop-filter:blur(18px);box-shadow:0 8px 30px #0003}aside{right:3%;width:274px;top:47%;transform:translateY(-50%);padding:20px}h2{margin:0 0 16px;font-size:16px;font-weight:550}.row{justify-content:space-between}label,.hint{color:#acb5c7;font-size:13px}select{width:100%;padding:10px}input[type=number]{width:164px;font:12px monospace;padding:8px;cursor:text}input[type=range]{appearance:none;height:4px;background:linear-gradient(to right,var(--mint) var(--v),#303649 var(--v));border-radius:6px;cursor:pointer;width:100%;margin:15px 0 8px}input::-webkit-slider-thumb{appearance:none;background:#effffa;width:13px;height:13px;border-radius:100%;box-shadow:0 0 6px #61dfdc66}output,.mono{font:13px ui-monospace,monospace;color:var(--mint)}section{margin-top:17px}hr{border:none;border-top:1px solid var(--edge);margin:18px 0}.group{background:#050810;padding:3px;border-radius:10px;gap:2px}.group button{background:none;border:none;flex:1;color:#99a3b8;font-size:13px;padding:8px}.group .on{background:#21323c;color:var(--mint)}input[type=checkbox]{accent-color:var(--mint);width:17px;height:17px;cursor:pointer}footer{bottom:3%;left:3%;width:94%;padding:15px 20px;gap:18px}footer input[type=range]{margin:0;min-width:40px}footer select{width:auto}#play{background:var(--mint);color:#061418;border-radius:50%;padding:12px}#legend{left:3%;bottom:calc(3% + 102px);pointer-events:none;text-shadow:0 2px 6px black}h1{font:400 clamp(28px,3vw,50px) Georgia;margin:8px 0 10px;letter-spacing:-1px}.small{font:11px monospace;text-transform:uppercase;letter-spacing:1.8px;color:var(--mint)}#tools{position:absolute;left:3%;top:100px}#tools button{margin-bottom:6px}dialog{color:inherit;max-width:min(480px,94vw);line-height:1.65;padding:26px}dialog::backdrop{background:#000a}a{color:var(--mint)}[hidden]{display:none!important}#count{white-space:nowrap}#panel{max-height:calc(100dvh - 195px);overflow:auto;scrollbar-width:thin}
+@media(max-width:760px){header{padding:14px 4%}strong{font-size:16px}.wide{display:none}aside{top:70px;transform:none;width:min(300px,94%)}footer{padding:10px;gap:7px;flex-wrap:wrap}#count{font-size:11px}footer select{padding:6px;width:61px}#tools{top:80px}#legend{bottom:calc(3% + 95px)}.hint{font-size:11px}#play{padding:8px}#panel{max-height:calc(100dvh - 165px)}}
+</style>
+<canvas id=c></canvas>
+<header><svg style="color:var(--mint);width:36px;height:36px" viewBox="-19 -19 38 38"><g transform="rotate(-38)"><ellipse rx="19" ry="8"/><ellipse rx="11" ry="16"/><circle r="3" fill="currentColor"/><circle cx="16" cy="-4" r="2" fill="currentColor"/></g></svg><strong>Zeta Observatory</strong><div class=grow></div><button id=help aria-label="Open guide"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg><span class=wide>Guide</span></button><button id=toggle title="Controls"><svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button><button id=full title="Fullscreen" class=wide><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button></header>
+<div id=tools><button title="Zoom in" id=plus>＋</button><button title="Zoom out" id=minus>−</button><button id=home title="Reset view">⌖</button></div>
+<div id=legend><div class=small id=tag></div><h1 id=title></h1><div class=hint>Drag to rotate · Scroll to zoom · Shift-drag to pan</div></div>
+<aside id=panel><h2>Walk controls</h2><select id=scene aria-label="Scene"><option>Into the eye</option><option>Three helices</option><option>First steps</option><option>A million</option><option>Trillion frontier</option><option>First zero</option></select>
+<section class=row><label for=t>Height <i>t</i></label><input type=number id=t min=0 max=1000000000000 step=any></section>
+<section><div class=row><label for=sigma>Real part σ</label><output id=sval></output></div><input type=range id=sigma min=0 max=1.5 step=.01 value=.5></section>
+<section><div class=row><label for=depth>Depth</label><output id=dval></output></div><input type=range id=depth min=0 max=100></section>
+<section><div class=row><label for=glow>Glow</label><output id=gval></output></div><input type=range id=glow min=0 max=100 value=65></section>
+<hr><div class=group><button id=flat>2D plane</button><button id=space class=on>3D walk</button></div>
+<section class=row><label for=spin>Auto-rotate</label><input id=spin type=checkbox></section>
+<details style="margin-top:13px"><summary style="cursor:pointer;color:#acb5c7">Term range</summary><section class=row><label for=first>Start k</label><input type=number id=first min=1 max=1000000000000></section><section class=row><label for=terms>Steps</label><input type=number id=terms min=2 max=100000></section><button style="margin-top:10px;width:100%" id=apply>Apply range</button></details></aside>
+<footer><button id=play title="Play or pause"></button><button class="wide icon" title="Restart walk" id=restart>↺</button><div class=mono id=count></div><input aria-label="Walk progress" type=range id=progress min=1><select aria-label="Playback speed" id=speed><option value=.25>¼×</option><option value=.5>½×</option><option value=1 selected>1×</option><option value=2>2×</option><option value=5>5×</option></select></footer>
+<dialog id=guide><div class=row><strong>Reading the walk</strong><button onclick="guide.close()">Close</button></div><p>Each line adds one complex vector. Its length is k<sup>−σ</sup> and its angle is −t ln k radians. The critical line is σ = 0.5.</p><p>Color runs from turquoise through violet to rose as k increases. Depth separates consecutive layers in space. Switch to 2D to see the sum in the complex plane.</p><p>In <b>Into the eye</b>, t is tuned to 2π × 398942². Around k = 398942, successive steps nearly reverse each other. Increase depth to pull the strands apart.</p><p>Try <b>Three helices</b> and scrub slowly. Near k ≈ t/(2πm) for an integer m, neighboring arrows turn by nearly a whole number of revolutions. They point together and sweep out a large arc.</p><p>Each scene draws a finite range, translated to start at the origin. The counter shows the current and final k. The Trillion frontier scene uses t = 10¹² and a window near k = √(t/2π). Floating-point angles are approximate at that height.</p><p>At the first zero, the continued ζ vanishes. The ordinary partial sums still spiral because the series diverges there.</p><a href="https://www.youtube.com/watch?v=oj-dlj8Lj3c" target="_blank" rel=noop>Inspired by Harrison Wolf’s Into the Eye ↗</a></dialog>
+<script>
+const $=id=>document.getElementById(id),ctx=c.getContext('2d'),tau=2*Math.PI,fmt=n=>n.toLocaleString('en-US')
+const presets=[[tau*398942**2,398760,399124,6],[1e6,14000,18100,48],[1000,1,176,30],[1e6,1,4500,42],[1e12,360000,438000,58],[14.134725141734695,1,160,35]]
+let X,Y,N,start,scale,cx,cy,zoom,dx,dy,a,b,plane=false,playing=false,pos,last=0,dirty=true
+function bar(el){el.style.setProperty('--v',100*(el.value-el.min)/(el.max-el.min)+'%')}
+function calc(){
+ X=new Float64Array(N+1);Y=new Float64Array(N+1)
+ let x=0,y=0,l=0,r=0,u=0,v=0
+ for(let i=1;i<=N;i++){
+ let k=i+start-1,h=+t.value>1e9?(-t.value*Math.log(start))%tau-t.value*Math.log1p((k-start)/start):-t.value*Math.log(k),w=k**(-sigma.value)
+ X[i]=x+=w*Math.cos(h);Y[i]=y+=w*Math.sin(h)
+ l=Math.min(x,l);r=Math.max(r,x);u=Math.min(y,u);v=Math.max(v,y)}
+ cx=(l+r)/2;cy=(u+v)/2;scale=Math.max(r-l,v-u);dirty=true
+}
+function reset(){zoom=1;dx=dy=0;a=-.35;b=.52;dirty=true}
+function update(){sval.value=(+sigma.value).toFixed(2);dval.value=depth.value+'%';gval.value=glow.value+'%';[depth,sigma,glow,progress].forEach(bar);dirty=true}
+function pause(run){playing=run;play.innerHTML='<svg viewBox="0 0 24 24" fill="currentColor" style="fill:currentColor">'+(run?'<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>':'<path d="M7 4l13 8-13 8z"/>')+'</svg>'}
+function loadScene(){let [h,f,end,d]=presets[scene.selectedIndex];start=f;t.value=h;depth.value=d;sigma.value=.5;first.value=f;terms.value=progress.max=N=end-f+1;progress.value=pos=N;pause(false);$('title').textContent=scene.selectedOptions[0].text;tag.textContent='k = '+fmt(f)+' – '+fmt(end);reset();calc();update()}
+const colors=[[53,255,221],[72,209,255],[128,134,255],[194,112,255],[255,95,171],[255,180,105]]
+function paint(){
+ let W=innerWidth,H=innerHeight,D=Math.min(devicePixelRatio,2)
+ if(c.width!==Math.round(W*D)||c.height!==Math.round(H*D)){c.width=Math.round(W*D);c.height=Math.round(H*D)}
+ ctx.setTransform(D,0,0,D,0,0);ctx.clearRect(0,0,W,H)
+ let width=W-(W>760&&!panel.hidden?300:0),s=Math.min(width*.8,H*.71)*zoom,ox=width/2+dx,oy=H*.465+dy
+ let A=plane?0:a,B=plane?0:b,C=Math.cos(A),S=Math.sin(A),P=Math.cos(B),Q=Math.sin(B)
+ let n=+progress.value,g=glow.value/100,step=Math.max(1,Math.ceil(N/600)),px,py
+ ctx.globalCompositeOperation='lighter';ctx.lineJoin='round'
+ for(let i=0;i<=n;i++){
+ let x=(X[i]-cx)/scale,y=(Y[i]-cy)/scale,z=plane?0:(i/N-.5)*depth.value*.014
+ px=ox+s*(C*x-S*y);py=oy-s*((S*x+C*y)*P-z*Q)
+ if(i)ctx.lineTo(px,py)
+ if(i%step===0||i===n){
+ if(i){let f=i/N*4.999,j=Math.floor(f),rgb=colors[j].map((m,k)=>Math.round(m+(colors[j+1][k]-m)*(f-j)))
+ ctx.strokeStyle='rgb('+rgb+')'
+ let dim=N===365?.24:N>20000?.29:N>2000?.68:1
+ for(let [w,o] of [[14,.029*g],[5,.115*g],[1.8,.27*g],[.78,.66]]){ctx.lineWidth=w;ctx.globalAlpha=o*dim;ctx.stroke()}
+ if(N<1200){ctx.fillStyle=ctx.strokeStyle;ctx.globalAlpha=.8;ctx.fillRect(px-1,py-1,2,2);ctx.globalAlpha=.12*g;ctx.fillRect(px-3,py-3,6,6)}
+ }
+ ctx.beginPath();ctx.moveTo(px,py)}
+ }
+ ctx.globalAlpha=1;let grad=ctx.createRadialGradient(px,py,0,px,py,24);grad.addColorStop(0,'#fff');grad.addColorStop(.14,'#ffd493');grad.addColorStop(.4,'#fd86404a');grad.addColorStop(1,'#fc823000');ctx.fillStyle=grad;ctx.fillRect(px-24,py-24,48,48);ctx.globalCompositeOperation='source-over'
+ count.textContent=fmt(n+start-1)+' / '+fmt(N+start-1);bar(progress)
+}
+function loop(now){let dt=Math.min(.05,(now-last)/1000);last=now
+ if(playing){pos=Math.min(N,pos+N*dt*speed.value/24);progress.value=Math.max(1,Math.floor(pos));if(pos>=N)pause(false);dirty=true}
+ if(spin.checked&&!plane){a+=.13*dt;dirty=true}
+ if(dirty){paint();dirty=false}requestAnimationFrame(loop)}
+apply.onclick=()=>{start=+ (first.value=Math.min(1e12,Math.max(1,Math.round(+first.value))));N=+(terms.value=Math.max(2,Math.min(100000,Math.round(+terms.value))));progress.max=N;progress.value=pos=N;pause(false);tag.textContent='k = '+fmt(start)+' – '+fmt(start+N-1);$('title').textContent='Custom walk';reset();calc();update()}
+scene.onchange=loadScene;depth.oninput=glow.oninput=update;sigma.oninput=()=>{update();calc()}
+t.onchange=()=>{t.value=Math.min(1e12,Math.max(0,+t.value));$('title').textContent='Custom walk';calc()}
+progress.oninput=()=>{pause(false);pos=+progress.value;dirty=true}
+play.onclick=()=>{if(pos>=N)pos=0;pause(!playing)};restart.onclick=()=>{pos=0;pause(true)}
+function mode(p){plane=p;flat.classList.toggle('on',p);space.classList.toggle('on',!p);spin.disabled=depth.disabled=p;dirty=true}
+flat.onclick=()=>mode(true);space.onclick=()=>mode(false)
+help.onclick=()=>guide.showModal();toggle.onclick=()=>{panel.hidden=!panel.hidden;dirty=true}
+full.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
+home.onclick=reset;function magnify(m){zoom=Math.min(2000,Math.max(.1,zoom*m));dirty=true}
+plus.onclick=()=>magnify(1.4);minus.onclick=()=>magnify(1/1.4)
+c.onwheel=e=>{e.preventDefault();let old=zoom;magnify(Math.exp(-e.deltaY*.0015));let f=1-zoom/old;dx+=(e.clientX-(innerWidth-(innerWidth>760&&!panel.hidden?300:0))/2-dx)*f;dy+=(e.clientY-innerHeight*.465-dy)*f}
+let drag
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY];spin.checked=false}
+c.onpointermove=e=>{if(!drag)return;let x=e.clientX-drag[0],y=e.clientY-drag[1];drag=[e.clientX,e.clientY];if(e.shiftKey||plane){dx+=x;dy+=y}else{a+=x*.007;b+=y*.007}dirty=true}
+c.onlostpointercapture=()=>drag=null;onresize=()=>dirty=true;panel.hidden=innerWidth<=760;loadScene();requestAnimationFrame(loop)
+</script></html>
